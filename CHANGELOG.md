@@ -2,6 +2,13 @@
 
 All notable changes to `all41n14lla` will be documented in this file.
 
+## Unreleased
+
+### Added
+- Second view: a memory can carry `answers`, two to four questions it answers, phrased the way someone would ask later. They live in the file's frontmatter and are indexed in FTS5 next to the content, so a question that shares no words with the note can still find it. `remember` takes `answers` (MCP) or repeated `--answer/-a` (CLI); `recall` and `inspect` return them. Optional: a memory saved without it behaves as before. No embeddings, no new dependency.
+- An index made by 0.2.x is migrated the first time it is opened (the full-text table is rebuilt from the markdown files).
+- `benchmarks/second_view.py`: 40 memories, 80 queries; the answers and the queries were written by separate model runs that saw only the memories. Measured: paraphrased queries recall@5 0.625 to 1.000, recall@1 0.425 to 0.925; direct queries unchanged at 1.000. Small and synthetic; the script's docstring lists the limits.
+
 ## 0.2.2 — 2026-11-19
 
 ### Added

@@ -7,6 +7,7 @@ Each node lives as a markdown file with YAML frontmatter::
     type: concept|pattern|episode|constraint
     tags: [...]
     links: [...]
+    answers: [...]   # optional: questions this memory answers (the second view)
     created: <iso8601>
     updated: <iso8601>
     stale: false
@@ -80,6 +81,10 @@ class MemoryNode:
     # file itself, not in a side database.
     source: str | None = None
     source_hash: str | None = None
+    # Second view (2026-12-02): questions this memory answers, in the asker's words rather than
+    # the note's. Indexed for recall next to the content, so a differently worded question can
+    # still find the memory. Optional; absent from frontmatter when empty.
+    answers: list[str] = field(default_factory=list)
     path: Path | None = None
 
     def to_frontmatter(self) -> dict[str, Any]:
@@ -93,6 +98,8 @@ class MemoryNode:
             "stale": self.stale,
             "decay": self.decay,
         }
+        if self.answers:
+            fm["answers"] = list(self.answers)
         if self.source:
             fm["source"] = self.source
         if self.source_hash:
@@ -124,6 +131,7 @@ class MemoryNode:
             decay=_as_float(meta.get("decay", 0.0)),
             source=(str(meta["source"]) if meta.get("source") else None),
             source_hash=(str(meta["source_hash"]) if meta.get("source_hash") else None),
+            answers=_as_list(meta.get("answers")),
             content=post.content,
             path=path,
         )

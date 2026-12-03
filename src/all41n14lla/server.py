@@ -104,6 +104,7 @@ def remember(
     content: str,
     tags: list[str] | None = None,
     links: list[str] | None = None,
+    answers: list[str] | None = None,
 ) -> dict:
     """Save a memory for future recall.
 
@@ -119,6 +120,12 @@ def remember(
     - ``episode``: a specific event that happened ("shipped v0.3 to staging on Tuesday")
     - ``constraint``: a hard rule the agent should always respect ("never commit secrets")
 
+    ``answers`` is optional and worth filling: two to four short questions this
+    memory answers, phrased the way someone would ask later and in different
+    words from ``content`` ("when is the car due for service?" for a note about
+    an oil change). They are indexed for recall, so a question that shares no
+    words with the note can still find it.
+
     Returns ``{id, type, path}``.
     """
     vault = _require_vault()
@@ -131,6 +138,7 @@ def remember(
         content=content,
         tags=list(tags or []),
         links=list(links or []),
+        answers=[a.strip() for a in (answers or []) if a and a.strip()],
     )
     file_path = vault / folder_for(nt) / f"{node.id}.md"
     node.write(file_path)
@@ -189,6 +197,7 @@ def recall(
             "content": node.content,
             "tags": list(node.tags),
             "links": list(node.links),
+            "answers": list(node.answers),
             "path": str(node.path) if node.path else None,
             "score": score,
             "floor": node.id in outcome.floor_ids,
@@ -319,6 +328,7 @@ def inspect(query_or_id: str) -> dict:
             "content": node.content,
             "tags": list(node.tags),
             "links": list(node.links),
+            "answers": list(node.answers),
         },
         "neighbors": [
             {"id": r["neighbor_id"], "weight": float(r["weight"])} for r in edges

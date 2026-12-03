@@ -150,7 +150,7 @@ Two front doors share one engine. The CLI calls the engine directly; it does not
 
 ### One `remember` call (MCP)
 
-`server.py:remember(type, content, tags, links)`
+`server.py:remember(type, content, tags, links, answers)`
 
 1. Resolve the vault and fail if it does not exist (`_require_vault`). `type` is required.
 2. Build a `MemoryNode` with a fresh `uuid4` id and UTC `created` / `updated` (`engine/nodes.py`).
@@ -158,6 +158,8 @@ Two front doors share one engine. The CLI calls the engine directly; it does not
 4. Index it: `Storage.upsert_node` does an `INSERT ... ON CONFLICT(id) DO UPDATE` on `nodes`, replaces the `nodes_fts` row, and commits (`engine/storage.py`).
 5. If the node is an episode with `links`, `increment_edges` adds 1.0 to the weight of every unique pair of linked ids, stored in canonical order (smaller id first).
 6. Return `{id, type, path}`.
+
+`answers` is the second view of a memory: two to four questions it answers, in the asker's words rather than the note's (`"when is the car due for service?"` for a note about an oil change). They are stored in the file's frontmatter and indexed with the content, so recall can match the question as well as the note. It is optional and it is still plain FTS5, with no embeddings. `benchmarks/second_view.py` measures it: on 40 memories, paraphrased queries went from 0.625 to 1.000 recall@5, and direct queries stayed at 1.000 (small, synthetic; limits are in the script).
 
 While `serve` is running, the watcher also sees the new file and upserts it again. That is harmless because the write is an upsert (`watcher.py` docstring).
 

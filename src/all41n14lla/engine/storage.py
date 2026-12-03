@@ -7,7 +7,7 @@ for fast lookup and full-text search.
 Schema
 ------
 ``nodes``      one row per memory file (id, type, path, timestamps, stale, decay)
-``nodes_fts``  FTS5 virtual table on ``content`` and ``tags``, Porter tokenizer
+``nodes_fts``  FTS5 virtual table on ``content``, ``tags`` and ``answers``, Porter tokenizer
 ``edges``      co-occurrence edges between concept ids (for pathways)
 
 Thread-safety
@@ -42,6 +42,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
     id UNINDEXED,
     content,
     tags,
+    answers,
     tokenize='porter'
 );
 
@@ -56,6 +57,12 @@ CREATE TABLE IF NOT EXISTS edges (
 CREATE INDEX IF NOT EXISTS idx_nodes_type  ON nodes(type);
 CREATE INDEX IF NOT EXISTS idx_nodes_stale ON nodes(stale);
 """
+
+
+def _fts_needs_answers_column(conn: sqlite3.Connection) -> bool:
+    """True when ``nodes_fts`` exists from before the ``answers`` column (pre-0.3 index)."""
+    cols = [row[1] for row in conn.execute("PRAGMA table_info(nodes_fts)").fetchall()]
+    return bool(cols) and "answers" not in cols
 
 
 NODE_FOLDERS = ("concepts", "patterns", "episodes", "constraints")
@@ -79,8 +86,13 @@ class Storage:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA foreign_keys=ON")
+        rebuild_fts = _fts_needs_answers_column(conn)
+        if rebuild_fts:
+            conn.execute("DROP TABLE nodes_fts")
         conn.executescript(SCHEMA)
         self._conn = conn
+        if rebuild_fts:
+            self._refill_fts()
         return self
 
     def __exit__(self, *exc) -> None:
@@ -93,6 +105,24 @@ class Storage:
         if self._conn is None:
             raise RuntimeError("Storage is not open — use as a context manager")
         return self._conn
+
+    def _refill_fts(self) -> None:
+        """Rebuild the full-text rows from the markdown files (the source of truth).
+
+        Runs once, when an index made before the ``answers`` column is opened. A row whose
+        file is gone or unreadable is skipped; ``reconcile`` drops it later.
+        """
+        for row in self.conn.execute("SELECT id, path FROM nodes").fetchall():
+            try:
+                node = MemoryNode.from_file(Path(row["path"]))
+            except (OSError, KeyError, ValueError, TypeError) as exc:
+                logger.debug("fts refill: skipping %s: %s", row["path"], exc)
+                continue
+            self.conn.execute(
+                "INSERT INTO nodes_fts (id, content, tags, answers) VALUES (?, ?, ?, ?)",
+                (row["id"], node.content, " ".join(node.tags), "\n".join(node.answers)),
+            )
+        self.conn.commit()
 
     def upsert_node(self, node: MemoryNode) -> None:
         if node.path is None:
@@ -120,8 +150,8 @@ class Storage:
         )
         self.conn.execute("DELETE FROM nodes_fts WHERE id = ?", (node.id,))
         self.conn.execute(
-            "INSERT INTO nodes_fts (id, content, tags) VALUES (?, ?, ?)",
-            (node.id, node.content, " ".join(node.tags)),
+            "INSERT INTO nodes_fts (id, content, tags, answers) VALUES (?, ?, ?, ?)",
+            (node.id, node.content, " ".join(node.tags), "\n".join(node.answers)),
         )
         self.conn.commit()
 
