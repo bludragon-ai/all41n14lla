@@ -60,7 +60,7 @@ CREATE INDEX IF NOT EXISTS idx_nodes_stale ON nodes(stale);
 
 
 def _fts_needs_answers_column(conn: sqlite3.Connection) -> bool:
-    """True when ``nodes_fts`` exists from before the ``answers`` column (pre-0.3 index)."""
+    """True when ``nodes_fts`` exists from before the ``answers`` column (an index from 0.2.2 or earlier)."""
     cols = [row[1] for row in conn.execute("PRAGMA table_info(nodes_fts)").fetchall()]
     return bool(cols) and "answers" not in cols
 
