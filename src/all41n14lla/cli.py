@@ -388,6 +388,10 @@ def remember(
     links: str = typer.Option(
         "", "--links", "-l", help="Comma-separated ids of related nodes"
     ),
+    answers: list[str] = typer.Option(
+        None, "--answer", "-a",
+        help="A question this memory answers, in different words (repeatable)",
+    ),
     vault: Path = _vault_option(),
 ) -> None:
     """Write a new memory to the vault and index it."""
@@ -402,8 +406,10 @@ def remember(
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
     link_list = [link.strip() for link in links.split(",") if link.strip()]
 
+    answer_list = [a.strip() for a in (answers or []) if a.strip()]
+
     node = MemoryNode(
-        type=nt, content=content, tags=tag_list, links=link_list
+        type=nt, content=content, tags=tag_list, links=link_list, answers=answer_list
     )
     file_path = vault / folder_for(nt) / f"{node.id}.md"
     node.write(file_path)
