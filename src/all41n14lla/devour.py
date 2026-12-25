@@ -34,6 +34,7 @@ from all41n14lla.engine.storage import (
 )
 from all41n14lla.erase import iter_nodes
 from all41n14lla.reincarnate import act_tags
+from all41n14lla.shown import visible
 
 TEXT_EXT = {".md", ".markdown", ".txt", ".rst", ".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".sh", ".rb"}
 CODE_EXT = TEXT_EXT - {".md", ".markdown", ".txt", ".rst"}
@@ -45,17 +46,6 @@ MEAL_LINKS = 1000  # ids the episode of one meal may list, so that its front mat
 CONCEPT_CAP = 600
 RULE_CAP = 300
 _RULE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?(never|always|must not|must never|do not|don't|do NOT)\b", re.IGNORECASE)
-# Characters a terminal acts on instead of showing: C0 and C1 controls (ESC included), the marks
-# that reorder text, and all that take no room: soft hyphens, zero-width spaces, fillers, the invisible
-# tag letters and the extra selectors. Any of them could hide words from the reader, and a model still
-# reads them. Two stay where writing needs them, one at a time: a joiner between two characters beyond
-# ASCII (Persian, Hindi, a family of pictures) and a selector after a sign or a digit (a heart, a keycap).
-_UNSEEN = re.compile(
-    "[\x00-\x1f\x7f-\x9f\xad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200e\u200f\u2028-\u202e"
-    "\u2060-\u206f\u3164\ufe00-\ufe0d\ufeff\uffa0\ufff9-\ufffb\U000e0000-\U000e0fff]"
-    "|(?<![^\x00-\x7f\u200c\u200d])[\u200c\u200d]|[\u200c\u200d](?![^\x00-\x7f\u200c\u200d])"
-    "|(?<![^\\s\u200c\u200d\ufe0e\ufe0f])[\ufe0e\ufe0f]|(?<=[^\\W\\d_])[\ufe0e\ufe0f]|[\ufe0e\ufe0f](?=[\ufe0e\ufe0f])"
-)
 _HEADING = re.compile(r"^#{1,3}\s+(.*)$")
 
 
@@ -84,15 +74,6 @@ class Analysis:
     links_refused: int = 0  # the part of files_skipped that was links
     already_devoured: int = 0
     truncated: bool = False
-
-
-def visible(text: str, keep: str = "") -> str:
-    """*text* without the characters that could hide part of it. Tabs and line ends become spaces."""
-    while True:  # what goes can leave a joiner or a selector without its neighbour
-        clean = _UNSEEN.sub(lambda m: m[0] if m[0] in keep else " " if m[0].isspace() else "", text)
-        if clean == text:
-            return clean
-        text = clean
 
 
 def _sha(data: bytes) -> str:

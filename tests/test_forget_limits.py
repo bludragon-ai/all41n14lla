@@ -7,6 +7,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -980,6 +981,297 @@ def test_a_copy_that_is_no_rule_of_yours_goes_without_a_second_question(scratch_
     MemoryNode(id=note.id, type=kind, content="edited since", source=source).write(copy)
     said = run(scratch_vault, "forget", "--source", "notes/a.md", "--yes")
     assert said.exit_code == 0 and str(copy) in said.output and not copy.exists()
+
+
+def note_and(vault, *others, kind=NodeType.CONCEPT, source="mcp", content="from the agent"):
+    """An indexed note, and files with the same id. Each is a place, a type, a source and a text."""
+    note = MemoryNode(type=kind, content=content, source=source)
+    note.write(vault / f"{kind.value}s/a.md")
+    index(vault, note)
+    for where, other, whose, text in others:
+        MemoryNode(id=note.id, type=other, content=text, source=whose).write(vault / where)
+    return note
+
+
+def notes(vault):
+    return set(vault.rglob("*.md"))
+
+
+def test_the_question_of_a_forget_by_id_names_every_file_that_goes(scratch_vault):
+    note = note_and(scratch_vault, ("constraints/z.md", NodeType.CONSTRAINT, None, "Never sign"),
+                    ("archive/copy.md", NodeType.CONCEPT, "mcp", "older"))
+    before = files(scratch_vault)
+    said = run(scratch_vault, "forget", note.id, input="n\n")
+    assert said.exit_code == 0 and files(scratch_vault) == before
+    asked, _ = said.output.split("Continue?")
+    assert "they go too" in asked and "constraint" in asked and "Never sign" in asked and "older" in asked
+    for path in (note.path, scratch_vault / "constraints/z.md", scratch_vault / "archive/copy.md"):
+        assert asked.count(str(path)) == 1
+
+    said = run(scratch_vault, "forget", note.id, "--yes")
+    assert said.exit_code == 1 and "a rule of yours. Nothing was deleted" in said.output
+    assert str(scratch_vault / "constraints/z.md") in said.output and files(scratch_vault) == before
+
+    assert run(scratch_vault, "forget", note.id, input="y\n").exit_code == 0 and not notes(scratch_vault)
+
+
+def test_a_note_alone_is_not_named_twice(scratch_vault):
+    note = note_and(scratch_vault)
+    said = run(scratch_vault, "forget", note.id, input="n\n").output
+    assert "go too" not in said and said.count(str(note.path)) == 1
+
+
+def test_a_note_indexed_under_another_name_of_the_vault_is_no_copy_of_itself(scratch_vault, tmp_path):
+    (tmp_path / "other-name").symlink_to(scratch_vault)
+    note = note_and(tmp_path / "other-name", kind=NodeType.CONSTRAINT, source=None)
+    assert row(scratch_vault, note.id)["path"] == str(tmp_path / "other-name/constraints/a.md")
+    assert "go too" not in run(scratch_vault, "forget", note.id, input="n\n").output
+    said = run(scratch_vault, "forget", note.id, "--yes")
+    assert said.exit_code == 0 and "go too" not in said.output and not notes(scratch_vault)
+
+
+@pytest.mark.parametrize("text, stops", [("Never sign", False), ("Never pay", True)])
+def test_yes_by_id_is_an_answer_for_the_rule_it_names_only(scratch_vault, text, stops):
+    rule = note_and(scratch_vault, ("archive/copy.md", NodeType.CONSTRAINT, None, text), kind=NodeType.CONSTRAINT,
+                    source=None, content="Never sign")
+    said = run(scratch_vault, "forget", rule.id, "--yes")
+    assert str(scratch_vault / "archive/copy.md") in said.output
+    assert said.exit_code == int(stops) and bool(notes(scratch_vault)) is stops, said.output
+
+
+@pytest.mark.parametrize("kind, source", [(NodeType.CONCEPT, None), (NodeType.CONSTRAINT, "mcp")])
+def test_yes_by_id_names_a_copy_that_is_no_rule_of_yours(scratch_vault, kind, source):
+    note = note_and(scratch_vault, ("archive/copy.md", kind, source, "older"))
+    said = run(scratch_vault, "forget", note.id, "--yes")
+    assert said.exit_code == 0 and str(scratch_vault / "archive/copy.md") in said.output and not notes(scratch_vault)
+
+
+@pytest.mark.parametrize("kind, stops", [(NodeType.CONCEPT, True), (NodeType.CONSTRAINT, False)])
+def test_yes_by_id_of_a_link_with_a_rule_of_yours_beside_it(scratch_vault, tmp_path, kind, stops):
+    note = note_and(scratch_vault, ("archive/copy.md", NodeType.CONSTRAINT, None, "Never sign"), kind=kind, source=None,
+                    content="Never sign")
+    note.path.rename(tmp_path / "outside.md")
+    note.path.symlink_to(tmp_path / "outside.md")
+    copy = scratch_vault / "archive/copy.md"
+    asked = run(scratch_vault, "forget", note.id, input="n\n").output
+    assert asked.count(str(copy)) == 1, "the sentence on the link names it already"
+    said = run(scratch_vault, "forget", note.id, "--yes")
+    assert said.exit_code == int(stops) and copy.exists() is stops and said.output.count(str(copy)) == 1, said.output
+    assert (tmp_path / "outside.md").exists()
+
+
+@pytest.mark.parametrize("by_source", [False, True])
+@pytest.mark.parametrize("where", ["constraints/late.md", "archive/late.md"])
+def test_nothing_goes_that_was_not_in_the_question(scratch_vault, monkeypatch, where, by_source):
+    note = note_and(scratch_vault, ("archive/copy.md", NodeType.CONCEPT, None, "older"), source="notes/a.md")
+    late = MemoryNode(id=note.id, type=NodeType.CONSTRAINT, content="Never sign")
+
+    def answer(question):
+        late.write(scratch_vault / where)
+        return True
+
+    monkeypatch.setattr("all41n14lla.cli.typer.confirm", answer)
+    args = ["forget", "--source", "notes/a.md"] if by_source else ["forget", note.id]
+    said = run(scratch_vault, *args)
+    assert said.exit_code == 1 and "Nothing was deleted" in said.output
+    after = said.output.split("not in the question")[1]
+    assert str(late.path) in after and "Never sign" in after and "copy.md" not in after
+    assert len(notes(scratch_vault)) == 3 and receipts(scratch_vault) == [] and row(scratch_vault, note.id)
+    assert run(scratch_vault, *args).exit_code == 0 and not notes(scratch_vault), "asked again, with all of them named"
+
+
+@pytest.mark.parametrize("where", ["outside", "nowhere", "in the vault"])
+def test_a_link_with_the_same_id_is_named_before_the_delete(scratch_vault, tmp_path, where):
+    rule = MemoryNode(type=NodeType.CONSTRAINT, content="Never sign")
+    rule.write(scratch_vault / "constraints/own.md")
+    index(scratch_vault, rule)
+    note = MemoryNode(id=rule.id, type=NodeType.CONCEPT, content="from the export", source="notes/a.md")
+    note.write(scratch_vault / "concepts/a.md")
+    away = tmp_path / "away.md"
+    rule.path.rename(away)
+    rule.path.symlink_to({"outside": away, "nowhere": tmp_path / "no.md", "in the vault": note.path}[where])
+
+    asked, _ = run(scratch_vault, "forget", "--source", "notes/a.md", input="n\n").output.split("Erase them?")
+    line, = (line for line in asked.splitlines() if str(rule.path) in line)
+    assert "index entry goes" in line and ("the linked file stays" in line) is (where == "outside"), line
+    assert ("leads to no file" in line) is (where == "nowhere")
+
+    said = run(scratch_vault, "forget", "--source", "notes/a.md", "--yes")  # its file stays, so it does not stop this
+    assert said.exit_code == 0 and str(rule.path) in said.output.split("Erased")[0], said.output
+    assert away.exists() and not note.path.exists() and row(scratch_vault, rule.id) is None
+
+
+RAW = "docs/no\u200btes.md"
+
+
+@pytest.mark.parametrize("pattern", ["docs/notes.md", "docs/note?.md", "docs", RAW], ids=ascii)
+def test_the_shown_name_finds_a_note_with_a_hidden_character_in_its_source(scratch_vault, pattern):
+    """0.2.3 saved the name of a file as it was. Every list shows it without the character nobody can see."""
+    note = note_and(scratch_vault, source=RAW)
+    assert find_by_source(scratch_vault, "docs/other.md") == []
+    said = run(scratch_vault, "forget", "--source", pattern, "-y")
+    assert said.exit_code == 0 and "0 remain" in said.output and not note.path.exists(), said.output
+
+
+def test_the_shown_name_finds_a_broken_note_too(scratch_vault):
+    note_and(scratch_vault, source=RAW)
+    broken = scratch_vault / "concepts/b.md"
+    broken.write_text(f"---\nsource: {RAW}\nnot: [valid\n---\ntext\n", encoding="utf-8")
+    said = run(scratch_vault, "forget", "--source", "docs/notes.md", "-y")
+    assert said.exit_code == 1 and "1 remain" in said.output and str(broken) in said.output
+
+
+@pytest.mark.parametrize("pattern", ["notes.md", RAW.split("/")[1]], ids=ascii)
+def test_a_broken_note_with_its_source_on_the_next_line_is_never_called_gone(scratch_vault, pattern):
+    raw = RAW.split("/")[1]
+    note_and(scratch_vault, source=raw)
+    broken = scratch_vault / "concepts/b.md"
+    broken.write_text(f"---\nsource: >\n  {raw}\nnot: [valid\n---\ntext\n", encoding="utf-8")
+    said = run(scratch_vault, "forget", "--source", pattern, "-y")
+    assert said.exit_code == 1 and str(broken) in said.output, said.output
+
+
+def test_a_broken_note_with_a_long_source_on_two_lines_is_never_called_gone(scratch_vault):
+    source = "minutes of the meeting with the new owners about the kitchen and the price list of next year.txt"
+    note_and(scratch_vault, source=source)
+    broken = MemoryNode(type=NodeType.CONCEPT, content="another part", source=source)
+    broken.write(scratch_vault / "concepts/b.md")
+    written = broken.path.read_text(encoding="utf-8")
+    assert source not in written, "YAML folds it"
+    broken.path.write_text(written.replace("---\n", "---\n<<<<<<< HEAD\n", 1), encoding="utf-8")
+    said = run(scratch_vault, "forget", "--source", source, "-y")
+    assert said.exit_code == 1 and str(broken.path) in said.output, said.output
+
+
+def test_a_source_can_be_forgotten_again(scratch_vault):
+    """A receipt is named after its source, "...-notes.md.json". That is no copy an editor left."""
+    for source, pattern in [("notes.md", "notes.md"), ("notes.md", "notes.md"), ("docs/a.md", "docs/a.md"), ("docs/b.txt", "docs")]:
+        note = note_and(scratch_vault, source=source)
+        said = run(scratch_vault, "forget", "--source", pattern, "-y")
+        assert said.exit_code == 0 and " 0 remain" in said.output and not note.path.exists(), said.output
+    again = run(scratch_vault, "forget", "--source", "notes.md", "-y")
+    assert again.exit_code == 1 and "No memories carry" in again.output and "Not checked" not in again.output, again.output
+    note = note_and(scratch_vault)
+    ident, = {gone["id"] for gone in receipts(scratch_vault)[0]["deleted"]}
+    MemoryNode(id=ident, type=NodeType.CONCEPT, content="the same id once more").write(note.path)
+    index(scratch_vault, MemoryNode.from_file(note.path))
+    assert run(scratch_vault, "forget", ident, "-y").exit_code == 0 and not note.path.exists()
+
+    left = scratch_vault / ".all41n14lla/erasures/notes.md~"  # what an editor left stays a find, also in that folder
+    left.write_text("---\nsource: notes.md\n---\ntext\n", encoding="utf-8")
+    note_and(scratch_vault, source="notes.md")
+    said = run(scratch_vault, "forget", "--source", "notes.md", "-y")
+    assert said.exit_code == 1 and str(left) in said.output, said.output
+
+
+@pytest.mark.parametrize("where, named", [
+    (".all41n14lla/erasures", False), ("backup/.all41n14lla/erasures", False), ("concepts", True), ("erasures", True)])
+def test_only_a_receipt_is_no_leftover(scratch_vault, where, named):
+    note_and(scratch_vault, source="notes.md")
+    left = scratch_vault / where / "x-notes.md.json"
+    left.parent.mkdir(parents=True, exist_ok=True)
+    left.write_text("---\nsource: notes.md\n---\ntext\n", encoding="utf-8")
+    said = run(scratch_vault, "forget", "--source", "notes.md", "-y")
+    assert (str(left) in said.output) is named and said.exit_code == int(named), said.output
+
+
+@pytest.mark.parametrize("gone", ["no file", "a link outside", "a link to nothing"])
+@pytest.mark.parametrize("text, stops", [("Never sign", False), ("Never pay", True)])
+def test_yes_by_id_of_a_rule_without_its_file_spares_every_other_rule(scratch_vault, tmp_path, gone, text, stops):
+    rule = note_and(scratch_vault, ("archive/copy.md", NodeType.CONSTRAINT, None, text), kind=NodeType.CONSTRAINT,
+                    source=None, content="Never sign")
+    copy = scratch_vault / "archive/copy.md"
+    rule.path.rename(tmp_path / "away.md")
+    if gone != "no file":
+        rule.path.symlink_to(tmp_path / ("away.md" if gone == "a link outside" else "no.md"))
+    said = run(scratch_vault, "forget", rule.id, "--yes")
+    assert said.exit_code == int(stops) and copy.exists() is stops and str(copy) in said.output, said.output
+    assert ("a rule of yours. Nothing was deleted" in said.output) is stops and bool(row(scratch_vault, rule.id)) is stops
+
+
+def test_a_rule_of_the_agent_without_its_file_is_no_answer_for_yours(scratch_vault):
+    rule = note_and(scratch_vault, ("archive/copy.md", NodeType.CONSTRAINT, None, "Never sign"), kind=NodeType.CONSTRAINT, content="Never sign")
+    rule.path.unlink()
+    said = run(scratch_vault, "forget", rule.id, "--yes")
+    assert said.exit_code == 1 and len(notes(scratch_vault)) == 1, said.output
+
+
+def test_blank_ends_do_not_make_a_rule_another_one(scratch_vault):
+    rule = note_and(scratch_vault, kind=NodeType.CONSTRAINT, source=None, content="  Never sign \n")
+    rule.path.rename(scratch_vault / "constraints/renamed.md")
+    assert run(scratch_vault, "forget", rule.id, "--yes").exit_code == 0 and not notes(scratch_vault)
+
+
+def test_two_names_of_one_file_are_two_notes(scratch_vault):
+    note = note_and(scratch_vault)
+    try:
+        os.link(note.path, scratch_vault / "concepts/b.md")
+    except OSError:
+        pytest.skip("no hard links here")
+    asked = run(scratch_vault, "forget", note.id, input="n\n").output
+    assert "they go too" in asked and str(scratch_vault / "concepts/b.md") in asked
+
+
+@pytest.mark.parametrize("how", [os.link, os.symlink], ids=["hard link", "link"])
+def test_a_name_in_another_letter_case_is_two_where_the_disk_says_so(scratch_vault, how):
+    rule = note_and(scratch_vault, kind=NodeType.CONSTRAINT, source=None, content="Never sign")
+    other = rule.path.with_name("A.md")
+    if other.exists():
+        pytest.skip("this disk ignores letter case")
+    rule.path.rename(other)
+    how(other, rule.path)
+    with Storage(default_db_path(scratch_vault)) as db:  # as if the agent had saved the small one
+        db.conn.execute("UPDATE nodes SET type = 'concept', source = 'mcp'")
+        db.conn.commit()
+    asked = run(scratch_vault, "forget", rule.id, input="n\n").output
+    assert str(other) in asked, asked
+
+
+def test_an_accent_written_in_another_way_is_no_second_note(scratch_vault):
+    note = note_and(scratch_vault)
+    one, other = (scratch_vault / f"concepts/{unicodedata.normalize(form, 'café')}.md" for form in ("NFC", "NFD"))
+    note.path.rename(one)
+    if not other.exists():
+        pytest.skip("this disk tells the two apart")
+    note.path = other
+    index(scratch_vault, note)
+    asked = run(scratch_vault, "forget", note.id, input="n\n").output
+    assert "go too" not in asked, asked
+
+
+def test_yes_for_a_note_of_the_agent_is_no_answer_for_your_rule_with_the_same_words(scratch_vault):
+    note = note_and(scratch_vault, ("archive/copy.md", NodeType.CONSTRAINT, None, "Never sign"), content="Never sign")
+    said = run(scratch_vault, "forget", note.id, "--yes")
+    assert said.exit_code == 1 and len(notes(scratch_vault)) == 2, said.output
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no line break in a name there")
+def test_a_line_break_in_a_name_is_no_second_note(scratch_vault):
+    note = note_and(scratch_vault, ("archive/a\n  concept    deadbeef  fake.md", NodeType.CONCEPT, None, "older"))
+    asked = run(scratch_vault, "forget", note.id, input="n\n").output
+    assert "fake.md" in asked and not any(line.startswith("  concept    deadbeef") for line in asked.splitlines())
+
+
+def test_a_folder_in_another_letter_case_is_no_second_note(scratch_vault):
+    note = note_and(scratch_vault)
+    (scratch_vault / "concepts").rename(scratch_vault / "Concepts")
+    if not note.path.exists():
+        pytest.skip("this disk tells letter case apart")
+    asked = run(scratch_vault, "forget", note.id, input="n\n").output
+    assert "go too" not in asked and asked.count("/a.md") == 1
+
+
+@pytest.mark.parametrize("by_source", [False, True])
+def test_every_note_has_one_line_in_the_question(scratch_vault, by_source):
+    fake = "one\n  concept    deadbeef  fake line"
+    note = note_and(scratch_vault, ("archive/b.md", NodeType.CONCEPT, None, "\u200b" * 80 + "secret"),
+                    ("archive/c.md", NodeType.CONCEPT, None, fake), source="notes/a.md", content=fake)
+    args = ["--source", "notes/a.md"] if by_source else [note.id]
+    asked = run(scratch_vault, "forget", *args, input="n\n").output.split("? [")[0].splitlines()
+    assert not any(line.startswith("  concept    deadbeef") for line in asked)
+    assert sum(line.startswith("  concept ") for line in asked) == (3 if by_source else 2)
+    assert any("secret" in line and "b.md" in line for line in asked)
+    assert any("fake line" in line and "c.md" in line for line in asked)
 
 
 @pytest.mark.parametrize("extra", range(0, 80, 7))

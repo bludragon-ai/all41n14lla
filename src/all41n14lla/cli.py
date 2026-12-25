@@ -15,7 +15,6 @@ from rich.table import Table
 from rich.text import Text
 
 from all41n14lla import __version__
-from all41n14lla.devour import visible
 from all41n14lla.engine.nodes import MemoryNode, NodeType
 from all41n14lla.engine.retrieval import retrieve
 from all41n14lla.engine.search import search as fts_search
@@ -35,6 +34,7 @@ from all41n14lla.engine.storage import (
 from all41n14lla.persona import Persona, persona_refused, persona_text, write_persona
 from all41n14lla.reincarnate import QUESTIONS, load_answers
 from all41n14lla.reincarnate import reincarnate as _reincarnate
+from all41n14lla.shown import visible
 
 app = typer.Typer(
     name="all41n14lla",
@@ -543,7 +543,38 @@ def _report_unchecked_links(vault: Path) -> None:
             "in the linked file. If one of them must go, run `all41n14lla forget -- <id>`:"
         )
         for ident in ids:
-            _say(f"  {ident}")
+            _say(visible(f"  {ident}"))
+
+
+def _say_note(node: MemoryNode, *more: object) -> None:
+    """One line for a note that goes. A line break in it would look like one more note."""
+    _say(visible("  ".join([f"  {node.type.value:<10} {node.id[:8]}", visible(node.content)[:70], *map(str, more)])))
+
+
+def _say_same_id(nodes: list[MemoryNode]) -> None:
+    if nodes:
+        _say(("These hold the same id, so they go too:", "yellow"))
+    for node in nodes:
+        _say_note(node, node.path)
+
+
+def _is_rule_of_yours(node: MemoryNode) -> bool:
+    return node.type is NodeType.CONSTRAINT and node.source != "mcp"
+
+
+def _stop_for_a_rule() -> None:
+    _say(("One of them is a rule of yours. Nothing was deleted.", "red"),
+         " Run it without --yes to decide, or give the rule an id of its own.")
+    raise typer.Exit(1)
+
+
+def _stop_for_new_notes(new: list[MemoryNode]) -> None:
+    """The answer was about the notes in the question, not about one that came while it was open."""
+    if new:
+        _say(("This was not in the question and would go too. Nothing was deleted. Run it again:", "red"))
+        for node in new:
+            _say_note(node, node.path)
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -566,10 +597,12 @@ def forget(
         erase_ids,
         find_by_source,
         index_unusable,
+        link_entry_goes,
         look_for,
         not_scrubbed,
         receipts_link_out,
         same_ids,
+        same_place,
         what_a_link_loses,
     )
 
@@ -589,19 +622,26 @@ def forget(
             raise typer.Exit(1)
         _say(f"《Notice.》 {len(victims)} memor{'y' if len(victims) == 1 else 'ies'} from '{source}':")
         for n in victims:
-            _say(f"  {n.type.value:<10} {n.id[:8]}  {n.content[:70]}")
+            _say_note(n)
         others = same_ids(vault, victims)
-        if others:
-            _say(("These hold the same ids, so they go too, although they do not come from there:", "yellow"))
-            for n in others:
-                _say(f"  {n.type.value:<10} {n.id[:8]}  {n.content[:70]}  {n.path}")
-        if confirm and any(n.type is NodeType.CONSTRAINT and n.source != "mcp" for n in others):
-            _say(("One of them is a rule of yours. Nothing was deleted.", "red"),
-                 " Run it without --yes to decide, or give the rule an id of its own.")
-            raise typer.Exit(1)
-        if not confirm and not typer.confirm("Erase them?"):
-            console.print("[yellow]Aborted. Nothing erased.[/yellow]")
-            raise typer.Exit(0)
+        _say_same_id(others)
+        try:
+            with Storage(default_db_path(vault)) as storage:
+                linked_rows = storage.linked_rows(vault)
+        except sqlite3.Error as exc:
+            _say((index_unusable(exc), "red"))
+            raise typer.Exit(1) from None
+        going = [n.path for n in victims + others]
+        for ident in sorted(linked_rows.keys() & {n.id for n in victims}):
+            path = linked_rows[ident]
+            _say(visible(f"  {'link':<10} {ident[:8]}  {path}  {link_entry_goes(path, going)}"))
+        if confirm and any(map(_is_rule_of_yours, others)):
+            _stop_for_a_rule()
+        if not confirm:
+            if not typer.confirm("Erase them?"):
+                console.print("[yellow]Aborted. Nothing erased.[/yellow]")
+                raise typer.Exit(0)
+            _stop_for_new_notes([n for n in same_ids(vault, victims) if n.path not in going])
         try:
             r = erase(vault, victims, source=source)
         except ValueError as exc:
@@ -622,6 +662,7 @@ def forget(
     try:
         with Storage(default_db_path(vault)) as storage:
             rows = storage.find_rows(ident, exact)
+            text = storage.indexed_text(rows[0]["id"]) if len(rows) == 1 else None
     except sqlite3.Error as exc:
         _say((index_unusable(exc), "red"))
         raise typer.Exit(1) from None
@@ -638,13 +679,31 @@ def forget(
     linked = is_linked_note(vault, target_path)
     found, unsure = look_for(vault, target_id)
     copies = [n.path for n in found if n.path]
+    others = [n for n in found if not same_place(n.path, target_path)]
     if not confirm:
-        _say(f"About to delete {target_id} at {target_path}")
+        _say(visible(f"About to delete {target_id} at {target_path}"))
         if linked:
-            _say(what_a_link_loses(target_path, copies))
+            _say(visible(what_a_link_loses(target_path, copies)))
+        else:
+            _say_same_id(others)
         if not typer.confirm("Continue?"):
             console.print("[yellow]Aborted.[/yellow]")
             raise typer.Exit(0)
+        found, unsure = look_for(vault, target_id)
+        _stop_for_new_notes([n for n in found if n.path not in copies and not same_place(n.path, target_path)])
+        copies = [n.path for n in found if n.path]
+    else:
+        note = next((n for n in found if same_place(n.path, target_path)), None)
+        if note:
+            mine, text = _is_rule_of_yours(note), note.content
+        else:  # a link, or a note without a file: the index is all that is known of it
+            mine = rows[0]["type"] == NodeType.CONSTRAINT.value and rows[0]["source"] != "mcp"
+        asked_for = {(text or "").strip()} - {""} if mine else set()
+        stop = any(_is_rule_of_yours(n) and n.content.strip() not in asked_for for n in others)
+        if stop or not linked:  # what went with a link is named after the delete
+            _say_same_id(others)
+        if stop:
+            _stop_for_a_rule()
     if not linked and out_of_reach(vault, target_path):
         _say((f"{target_path} cannot be read. Nothing was deleted.", "red"))
         raise typer.Exit(1)

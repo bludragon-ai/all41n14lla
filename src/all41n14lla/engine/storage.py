@@ -399,6 +399,11 @@ class Storage:
         like = ident.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         return self.conn.execute("SELECT * FROM nodes WHERE id LIKE ? ESCAPE '\\'", (f"{like}%",)).fetchall()
 
+    def indexed_text(self, ident: str) -> str | None:
+        """The text of a note as the index last saw it: all that is known of a link, or of a note without a file."""
+        row = self.conn.execute("SELECT content FROM nodes_fts WHERE id = ?", (ident,)).fetchone()
+        return row["content"] if row else None
+
     def _note_paths(self) -> dict[str, Path]:
         return {row["id"]: Path(row["path"]) for row in self.conn.execute("SELECT id, path FROM nodes")}
 

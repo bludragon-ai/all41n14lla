@@ -26,6 +26,7 @@ import os
 import re
 import shlex
 import sqlite3
+import unicodedata
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -40,6 +41,7 @@ from all41n14lla.engine.storage import (
     link_out,
     why_not,
 )
+from all41n14lla.shown import visible
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +107,9 @@ def _matches(node_source: str | None, pattern: str) -> bool:
     if not node_source:
         return False
     p = pattern.strip().rstrip("/")
-    return node_source == p or node_source.startswith(p + "/") or fnmatch.fnmatch(node_source, p)
+    # Also the name as every list shows it: a note from 0.2.3 can hold a character in it that nobody sees.
+    return any(name == p or name.startswith(p + "/") or fnmatch.fnmatch(name, p)
+               for name in (node_source, visible(node_source)))
 
 
 # What an editor or a sync tool leaves of a note: x.md~, #x.md#, .x.md.swp, x.md.~1~, x.md.bak, x.MD. Not x.mdx.
@@ -122,6 +126,7 @@ def iter_nodes(vault: Path, unread: list[Path] | None = None, broken: list[Path]
         if unread is not None and not isinstance(exc, FileNotFoundError):
             unread.append(Path(exc.filename))
 
+    receipts = _erasures(vault).parts[-2:]
     for folder, folders, names in os.walk(vault, onerror=cannot_read):
         folders.sort()
         if not os.access(folder, os.X_OK):  # it lists its names and lets nobody in
@@ -129,7 +134,10 @@ def iter_nodes(vault: Path, unread: list[Path] | None = None, broken: list[Path]
             continue
         for path in (Path(folder, name) for name in sorted(names)):
             if not inside_vault(vault, path, indexed=False):
-                if broken is not None and _LEFTOVER.search(path.name) and not os.path.islink(path):
+                # A receipt is named after its source, "...-notes.md.json". It is ours, not what an editor left. A backup
+                # of the vault inside the vault has receipts too.
+                ours = path.suffix == ".json" and Path(folder.casefold()).parts[-2:] == receipts
+                if broken is not None and not ours and _LEFTOVER.search(path.name) and not os.path.islink(path):
                     broken.append(path)
                 continue
             try:
@@ -198,7 +206,10 @@ def _broken_copies(files: list[Path], ids: set[str], source: str | None = None) 
             maybe.append(path)
         elif raw or fields is None:
             spelled = written.replace("\\", "")
-            if any(clue.search(spelled) for clue in (said if raw else words)) or (not raw and _ESCAPE.search(written)):
+            shown = visible(spelled, keep="\n")  # the name may be given as the lists show it
+            ways = (spelled, shown, " ".join(shown.split()))  # and YAML folds a long one over two lines
+            clues = said if raw else words
+            if any(clue.search(way) for clue in clues for way in ways) or (not raw and _ESCAPE.search(written)):
                 maybe.append(path)
     return copies, maybe
 
@@ -266,27 +277,47 @@ def receipts_link_out(vault: Path) -> str | None:
     return link_out(vault, _erasures(vault))
 
 
+def link_entry_goes(note: Path, copies: list[Path]) -> str:
+    """What a forget does to the linked note *note* itself, when it deletes *copies*."""
+    if leads_nowhere(note):
+        return "This note is a link that leads to no file. Its index entry goes."
+    if any(_same_file(copy, note) for copy in copies):
+        return "This note is a link. Its index entry goes."
+    return "This note is a link: only its index entry goes, the linked file stays."
+
+
 def what_a_link_loses(note: Path, copies: list[Path]) -> str:
     """What a forget of the linked note *note* will delete, in words for the question before it."""
-    if leads_nowhere(note):
-        said = "This note is a link that leads to no file. Its index entry goes."
-    elif any(_same_file(copy, note) for copy in copies):
-        said = "This note is a link. Its index entry goes."
-    else:
-        said = "This note is a link: only its index entry goes, the linked file stays."
+    said = link_entry_goes(note, copies)
     if copies:
-        said += f" In the vault itself, this is deleted too, because it holds the same note: {_names(copies)}"
+        said += f" In the vault itself, this is deleted too, because it holds the same id: {_names(copies)}"
     return said
 
 
 def deleted_too(copies: list[Path]) -> str | None:
     """Which of *copies* went with a linked note, in words for the caller."""
     gone = [copy for copy in copies if not copy.exists()]
-    return f"Deleted too, because it held the same note: {_names(gone)}" if gone else None
+    return f"Deleted too, because it held the same id: {_names(gone)}" if gone else None
 
 
 def _names(paths: list[Path]) -> str:
     return ", ".join(str(path) for path in paths)
+
+
+def same_place(one: Path, other: Path) -> bool:
+    """One entry on the disk, however it is spelled: some disks ignore letter case, or how an accent is written.
+
+    A link and its file are two entries, and so are two hard links: then the folder lists both names.
+    """
+    if one == other:
+        return True
+    spelled = {unicodedata.normalize("NFC", path.name).casefold() for path in (one, other)}
+    if len(spelled) > 1 or not _same_file(one.parent, other.parent) or not _same_file(one, other):
+        return False
+    try:
+        return one.name == other.name or not {one.name, other.name} <= set(os.listdir(one.parent))
+    except OSError:
+        return False
 
 
 def _same_file(one: Path, other: Path) -> bool:

@@ -81,7 +81,8 @@ changed, or when either would be written through a link that leads out of the va
 A note that is a link loses its index rows. A linked file outside the vault is not read and stays, and
 the receipt names the link (`linked_files_left`) and says if it leads to no file (`gone`). A file inside
 the vault that holds the same note is a copy like any other: `forget` deletes it, and the question
-before it says so. `--source` cannot check linked notes, because the source is in the file it does not
+before it says so. With `--yes` there is no question, so `forget` stops when such a file is a rule of yours
+that you did not name. `--source` cannot check linked notes, because the source is in the file it does not
 read. It lists their ids so you can forget them one by one.
 
 ```
@@ -147,6 +148,7 @@ Two front doors share one engine. The CLI calls the engine directly; it does not
 | Persona | `src/all41n14lla/persona.py` | Optional `PERSONA.md` in the vault, returned by the `identity` tool. |
 | Erasure | `src/all41n14lla/erase.py` | Deletes nodes and writes a JSON receipt to `<vault>/.all41n14lla/erasures/`. Called by CLI `forget` and the MCP `forget` tool. `reconcile` adds a follow-up record when it settles one. |
 | Ingest and setup | `devour.py`, `reincarnate.py`, `evolve.py`, `wire.py` (all in `src/all41n14lla/`) | CLI-only. `devour` proposes memories from one path and writes only what you accept. `wire` adds the server block to client configs. |
+| Shown text | `src/all41n14lla/shown.py` | `visible`: removes the characters a reader cannot see. `devour` uses it before it proposes, the CLI before it prints, `forget --source` to match a source as it is shown. |
 | Redaction | `src/all41n14lla/redact.py` | PII masking for benchmark report excerpts (`benchmarks/verified_recall.py`). |
 
 ```
