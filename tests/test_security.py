@@ -11,6 +11,7 @@ from all41n14lla import server
 from all41n14lla.cli import app
 from all41n14lla.engine.nodes import MemoryNode, NodeType
 from all41n14lla.engine.storage import Storage, default_db_path, inside_vault
+from all41n14lla.erase import iter_nodes
 
 
 def test_mcp_tags(scratch_vault):
@@ -143,7 +144,7 @@ def test_hidden_characters_are_removed_before_the_choice(scratch_vault, tmp_path
     folder = tmp_path / "in\x1b[8mside"
     folder.mkdir()
     doc = folder / f"a\x1b[8m\u202e{name}"
-    hidden = "shown\ttext \x1b[8mtail\x9b8m\x07\u202e\u061c\U000e0041"
+    hidden = "shown\ttext \x1b[8mtail\x9b8m\x07\u202e\u061c\U000e0041\u200b\u2060\ufeff\U000e0101\u200d\u3164"
     doc.write_text(f'"""{hidden}"""' if name.endswith(".py") else f"# T {hidden}\n{hidden}\n\n- Never {hidden}\n")
     for given in (folder, doc):
         result = CliRunner().invoke(app, ["devour", str(given), "-i", "--vault", str(scratch_vault)], input="n\n" * 9)
@@ -152,6 +153,37 @@ def test_hidden_characters_are_removed_before_the_choice(scratch_vault, tmp_path
     for c in analyze(folder).candidates:
         assert "shown text [8mtail8m" in c.content and c.content.isprintable()
         assert (c.where + c.skill + "".join(c.tags)).isprintable()
+
+
+def test_a_model_reads_no_more_than_the_owner_saw():
+    """All of these take no room on the screen. A model reads them, and tag letters or selectors can spell whole words."""
+    from all41n14lla.devour import visible
+
+    for spelled, seen in (
+        ("a\u200bb", "ab"), ("so\u00adft", "soft"), ("\ufeffstart", "start"), ("a\u2060\u2064b", "ab"), ("fi\u3164ll", "fill"),
+        ("hi\U000e0101\U000e0148", "hi"), ("\U0001f44b\U000e0061", "\U0001f44b"), ("one\u2028two", "one two"),
+        ("a\u200db", "ab"), ("\u00e9\u200d\u200c\u00e9", "\u00e9\u00e9"), ("\u00e9\u200d\U000e0061\u200d\u00e9", "\u00e9\u00e9"),
+        ("x\ufe0fy", "xy"), ("\u2764\ufe00\ufe01\ufe02", "\u2764"), ("\u2764\ufe0f\u200d\ufe0e\u200d\ufe0f", "\u2764\ufe0f"),
+    ):
+        assert visible(spelled) == seen, ascii(spelled)
+    # Persian, Hindi, a couple of pictures in one, a red heart, a keycap: the marks belong to the writing
+    for whole in ("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\u0915\u094d\u200d\u0937", "\U0001f469\u200d\U0001f4bb",
+                  "\u2764\ufe0f\u200d\U0001f525", "\u2764\ufe0f ok", "1\ufe0f\u20e3", "caf\u00e9, na\u00efve"):
+        assert visible(whole) == whole, ascii(whole)
+
+
+def test_the_source_of_a_devoured_note_is_the_name_the_owner_saw(scratch_vault, tmp_path):
+    """Recall shows the source to the model, and forget --source takes the name as it was shown."""
+    folder = tmp_path / "in"
+    folder.mkdir()
+    (folder / "notes\u200b\U000e0069\U000e0067.md").write_text("# T\nPlain words here.\n\n- Never skip the check\n")
+    run = CliRunner().invoke
+    result = run(app, ["devour", str(folder), "--accept", "all", "--vault", str(scratch_vault)])
+    assert result.exit_code == 0, result.output
+    kept = [n for n in iter_nodes(scratch_vault) if n.source_hash]
+    assert {n.source for n in kept} == {"notes.md"} and len(kept) == 2
+    assert run(app, ["forget", "--source", "notes.md", "-y", "--vault", str(scratch_vault)]).exit_code == 0
+    assert not [n for n in iter_nodes(scratch_vault) if n.source_hash]
 
 
 def test_devoured_file_name_is_shown_as_is(scratch_vault, tmp_path):

@@ -46,8 +46,16 @@ CONCEPT_CAP = 600
 RULE_CAP = 300
 _RULE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?(never|always|must not|must never|do not|don't|do NOT)\b", re.IGNORECASE)
 # Characters a terminal acts on instead of showing: C0 and C1 controls (ESC included), the marks
-# that reorder text, and the invisible tag letters. Any of them could hide words from the reader.
-_UNSEEN = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")
+# that reorder text, and all that take no room: soft hyphens, zero-width spaces, fillers, the invisible
+# tag letters and the extra selectors. Any of them could hide words from the reader, and a model still
+# reads them. Two stay where writing needs them, one at a time: a joiner between two characters beyond
+# ASCII (Persian, Hindi, a family of pictures) and a selector after a sign or a digit (a heart, a keycap).
+_UNSEEN = re.compile(
+    "[\x00-\x1f\x7f-\x9f\xad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b\u200e\u200f\u2028-\u202e"
+    "\u2060-\u206f\u3164\ufe00-\ufe0d\ufeff\uffa0\ufff9-\ufffb\U000e0000-\U000e0fff]"
+    "|(?<![^\x00-\x7f\u200c\u200d])[\u200c\u200d]|[\u200c\u200d](?![^\x00-\x7f\u200c\u200d])"
+    "|(?<![^\\s\u200c\u200d\ufe0e\ufe0f])[\ufe0e\ufe0f]|(?<=[^\\W\\d_])[\ufe0e\ufe0f]|[\ufe0e\ufe0f](?=[\ufe0e\ufe0f])"
+)
 _HEADING = re.compile(r"^#{1,3}\s+(.*)$")
 
 
@@ -56,14 +64,14 @@ class Candidate:
     kind: NodeType
     content: str
     tags: tuple[str, ...]
-    source: str       # path relative to the devoured root (or the file name for a single file)
+    source: str       # path relative to the devoured root (or the file name for a single file), as shown
     source_hash: str  # sha256 of the whole source file
     where: str        # human locator, e.g. "README.md:12"
 
     @property
     def skill(self) -> str:
         if self.kind is NodeType.CONSTRAINT:
-            return f"{visible(Path(self.source).name)} · rule"
+            return f"{Path(self.source).name} · rule"
         return self.tags[-1]
 
 
@@ -80,9 +88,11 @@ class Analysis:
 
 def visible(text: str, keep: str = "") -> str:
     """*text* without the characters that could hide part of it. Tabs and line ends become spaces."""
-    return _UNSEEN.sub(
-        lambda m: m[0] if m[0] in keep else " " if m[0].isspace() else "", text
-    )
+    while True:  # what goes can leave a joiner or a selector without its neighbour
+        clean = _UNSEEN.sub(lambda m: m[0] if m[0] in keep else " " if m[0].isspace() else "", text)
+        if clean == text:
+            return clean
+        text = clean
 
 
 def _sha(data: bytes) -> str:
@@ -219,19 +229,19 @@ def analyze(root: Path, existing_hashes: set[str] | None = None, max_files: int 
             a.files_skipped += 1
             continue
         a.files_read += 1
-        rel = _relative(root, p)
-        shown = visible(rel)
+        # The name goes into the note and recall shows it, so it is the name the owner saw.
+        shown = visible(_relative(root, p))
         if ext in CODE_EXT:
             doc = _docstring(text, ext)
             if doc:
                 a.candidates.append(Candidate(NodeType.CONCEPT, f"{shown}: {doc[:CONCEPT_CAP]}",
-                                              ("devoured", "code", visible(p.name)), rel, digest, f"{shown}:1"))
+                                              ("devoured", "code", visible(p.name)), shown, digest, f"{shown}:1"))
             continue
         title = _title(text, visible(p.stem))
         para = _first_paragraph(text)
         if para:
             a.candidates.append(Candidate(NodeType.CONCEPT, f"{title} — {para[:CONCEPT_CAP]}",
-                                          ("devoured", "doc", visible(p.name)), rel, digest, f"{shown}:1"))
+                                          ("devoured", "doc", visible(p.name)), shown, digest, f"{shown}:1"))
         for i, line in enumerate(text.splitlines(), 1):
             if _RULE.match(line):
                 rule = re.sub(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?", "", line).strip().strip("*")
@@ -239,7 +249,7 @@ def analyze(root: Path, existing_hashes: set[str] | None = None, max_files: int 
                     continue
                 # A tag pulls a rule into recall, so none may come from the file name.
                 tags = ("devoured", "rule", *act_tags(rule))
-                a.candidates.append(Candidate(NodeType.CONSTRAINT, rule[:RULE_CAP], tags, rel, digest, f"{shown}:{i}"))
+                a.candidates.append(Candidate(NodeType.CONSTRAINT, rule[:RULE_CAP], tags, shown, digest, f"{shown}:{i}"))
     return a
 
 

@@ -213,6 +213,12 @@ def find_by_source(vault: Path, pattern: str, unread: list[Path] | None = None) 
     return found
 
 
+def same_ids(vault: Path, nodes: list[MemoryNode]) -> list[MemoryNode]:
+    """The notes an `erase` of *nodes* deletes besides them, because they hold one of the same ids."""
+    ids, paths = {node.id for node in nodes}, {node.path for node in nodes}
+    return [node for node in iter_nodes(vault) if node.id in ids and node.path not in paths]
+
+
 def look_for(vault: Path, ident: str) -> tuple[list[MemoryNode], bool]:
     """The copies of a note, and whether a file that cannot be read or is broken may be one more."""
     unread: list[Path] = []

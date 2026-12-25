@@ -943,3 +943,50 @@ def test_the_watcher_does_not_index_a_note_that_went_while_it_read(scratch_vault
     monkeypatch.setattr(MemoryNode, "from_file", lambda path: node)
     VaultEventHandler(scratch_vault)._upsert(node.path)
     assert row(scratch_vault, node.id) is None
+
+
+# ── what forget --source asks about ──────────────────────────────────────────
+def test_the_question_names_every_note_that_goes(scratch_vault):
+    """A forget deletes by id, so a note of the owner with the id of one from the source goes too. The question did not say so."""
+    note = MemoryNode(type=NodeType.CONCEPT, content="from the export", source="notes/a.md")
+    note.write(scratch_vault / "concepts" / f"{note.id}.md")
+    own = scratch_vault / "constraints/own.md"
+    own.parent.mkdir(exist_ok=True)
+    MemoryNode(id=note.id, type=NodeType.CONSTRAINT, content="Never sign for me").write(own)
+    before = files(scratch_vault)
+
+    said = run(scratch_vault, "forget", "--source", "notes/a.md", input="n\n")
+    assert said.exit_code == 0 and files(scratch_vault) == before
+    asked, _ = said.output.split("Erase them?")
+    assert "Never sign for me" in asked and str(own) in asked and "they go too" in asked
+
+    # --yes skips the question, so it may not decide about a rule nobody was asked about
+    said = run(scratch_vault, "forget", "--source", "notes/a.md", "--yes")
+    assert said.exit_code == 1 and "a rule of yours. Nothing was deleted" in said.output
+    assert files(scratch_vault) == before
+
+    said = run(scratch_vault, "forget", "--source", "notes/a.md", input="y\n")
+    assert said.exit_code == 0 and not own.exists()
+    receipt, = receipts(scratch_vault)
+    assert {entry["path"] for entry in receipt["deleted"]} == set(map(str, before)) - {str(p) for p in before if p.exists()}
+
+
+@pytest.mark.parametrize("kind,source", [(NodeType.CONCEPT, None), (NodeType.CONSTRAINT, "mcp")])
+def test_a_copy_that_is_no_rule_of_yours_goes_without_a_second_question(scratch_vault, kind, source):
+    note = MemoryNode(type=NodeType.CONCEPT, content="from the export", source="notes/a.md")
+    note.write(scratch_vault / "concepts" / f"{note.id}.md")
+    copy = scratch_vault / "archive/copy.md"
+    copy.parent.mkdir()
+    MemoryNode(id=note.id, type=kind, content="edited since", source=source).write(copy)
+    said = run(scratch_vault, "forget", "--source", "notes/a.md", "--yes")
+    assert said.exit_code == 0 and str(copy) in said.output and not copy.exists()
+
+
+@pytest.mark.parametrize("extra", range(0, 80, 7))
+def test_a_path_is_never_broken_over_two_lines(scratch_vault, extra):
+    """Output of 80 columns cut a long path in the middle, so it could not be copied (seen on Linux only: the path there has another length)."""
+    saved = server.remember("concept", "words")
+    copy = scratch_vault / ("a" * (extra + 1)) / "copy.md"
+    copy.parent.mkdir()
+    copy.write_text(BROKEN.format(saved["id"]))
+    assert str(copy) in run(scratch_vault, "forget", saved["id"], "-y").output

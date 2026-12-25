@@ -46,12 +46,13 @@ console = Console()
 
 def _say(*parts: str | tuple[str, str]) -> None:
     """Print words, or (words, style). What a note, a file name or an argument says is shown as it
-    is: never read as markup, and without the characters a terminal would act on."""
+    is: never read as markup, and without the characters a terminal would act on. A long line is
+    left to the terminal, because a line break inside a path makes it useless to copy."""
     line = Text()
     for part in parts:
         words, style = part if isinstance(part, tuple) else (part, "")
         line.append(visible(words, keep="\n"), style)
-    console.print(line)
+    console.print(line, soft_wrap=True)
 
 
 def _cell(words: str) -> Text:
@@ -568,6 +569,7 @@ def forget(
         look_for,
         not_scrubbed,
         receipts_link_out,
+        same_ids,
         what_a_link_loses,
     )
 
@@ -588,6 +590,15 @@ def forget(
         _say(f"《Notice.》 {len(victims)} memor{'y' if len(victims) == 1 else 'ies'} from '{source}':")
         for n in victims:
             _say(f"  {n.type.value:<10} {n.id[:8]}  {n.content[:70]}")
+        others = same_ids(vault, victims)
+        if others:
+            _say(("These hold the same ids, so they go too, although they do not come from there:", "yellow"))
+            for n in others:
+                _say(f"  {n.type.value:<10} {n.id[:8]}  {n.content[:70]}  {n.path}")
+        if confirm and any(n.type is NodeType.CONSTRAINT and n.source != "mcp" for n in others):
+            _say(("One of them is a rule of yours. Nothing was deleted.", "red"),
+                 " Run it without --yes to decide, or give the rule an id of its own.")
+            raise typer.Exit(1)
         if not confirm and not typer.confirm("Erase them?"):
             console.print("[yellow]Aborted. Nothing erased.[/yellow]")
             raise typer.Exit(0)
