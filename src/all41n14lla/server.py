@@ -323,7 +323,7 @@ def forget(id: str) -> dict:
     A note that is a link loses its index rows. A linked file outside the vault is
     left in place, or was already gone; ``reason`` and the receipt say which and
     name the link. Tell the user, because that file can still hold the text. A file
-    inside the vault that holds the same note is deleted, and ``reason`` names it.
+    inside the vault that holds the same id is deleted, and ``reason`` names it.
     """
     from all41n14lla.erase import (
         deleted_too,

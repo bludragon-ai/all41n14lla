@@ -9,7 +9,7 @@ zero remain for that source. The receipt is plain JSON on your disk, like everyt
 
 A note that is a link is not read, so only its index rows go. The receipt says which linked
 file was left in place, or that the link leads to no file. A file inside the vault that holds the
-same note is a copy like any other: it goes, and the caller says so (`deleted_too`).
+same id is a copy like any other: it goes, and the caller says so (`deleted_too`).
 
 What cannot be read can still hold the note. The receipt names it, and the erasure is not finished.
 

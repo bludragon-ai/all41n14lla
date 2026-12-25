@@ -2,7 +2,7 @@
 
 All notable changes to `all41n14lla` will be documented in this file.
 
-## 0.3.0 — 2026-12-24
+## 0.3.0 — 2026-12-25
 
 Before you update: close every client of the vault, then update all of them. Clients that share a vault need SQLite 3.42 or later in their Python; with an older one, delete `index.db` and run `reconcile` (the edge weights are lost).
 
@@ -29,7 +29,7 @@ Before you update: close every client of the vault, then update all of them. Cli
 - Forget deletes the files first and the index entries after, so a watcher cannot bring a note back in between. An entry that is back all the same counts as left.
 - Receipts and index files are never written through a link that leads out of the vault. Forget and every command that opens the index refuse, with the reason. If you keep `.all41n14lla` elsewhere through a link, move it back into the vault.
 - `reconcile` now finishes such an erasure. It clears deleted text out of the index files and says whether that worked. It exits 1 and says why when it cannot, for example when another program still holds the index. When it works, it writes a follow-up record that names the receipts it settles. Old receipts are never changed. Text deleted by 0.2.3 or earlier can still be in unused parts of `index.db`.
-- A note that is a link could not be forgotten. Forget by id now removes it from the index, on the CLI and the server. A linked file outside the vault is not read or deleted. The answer and the receipt say it was left in place, or that the link leads to no file, and where the link is. A file inside the vault that holds the same note is deleted, as any copy is. The question and the answer name it. `forget --source` cannot check a linked note, because the source is in that file. It lists those ids instead.
+- A note that is a link could not be forgotten. Forget by id now removes it from the index, on the CLI and the server. A linked file outside the vault is not read or deleted. The answer and the receipt say it was left in place, or that the link leads to no file, and where the link is. A file inside the vault that holds the same id is deleted, as any copy is. The question and the answer name it. `forget --source` cannot check a linked note, because the source is in that file. It lists those ids instead.
 - Long lines could stall the output guard and document import. Both now scan ahead once. The guard rejects input over 1 MB and limits its own work. The slowest 1 MB found in testing took about two seconds on a laptop, most text far less. In one long reply it compares letters with all recent lines for about the first 20 KB. After that it compares letters with the last 8 lines and whole words with older ones, so a loop such as "Retrying request 4821" and "4822" is still cut. The result says so in a new field, `weaker_check`. The window (`--repetition-window-chars`) is at most 2000 characters, and one comparison that takes too long is stopped.
 - Changing a note id could break indexing. The new id now replaces the old row. A bad note no longer stops the watcher.
 - One broken note could stop `recall` and `reconcile`. Recall now skips it. `reconcile` keeps the index entry of a note that broke, names the file and exits 1. A broken file that never was a note is passed over.

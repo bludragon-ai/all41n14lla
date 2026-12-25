@@ -80,7 +80,7 @@ changed, or when either would be written through a link that leads out of the va
 
 A note that is a link loses its index rows. A linked file outside the vault is not read and stays, and
 the receipt names the link (`linked_files_left`) and says if it leads to no file (`gone`). A file inside
-the vault that holds the same note is a copy like any other: `forget` deletes it, and the question
+the vault that holds the same id is a copy like any other: `forget` deletes it, and the question
 before it says so. With `--yes` there is no question, so `forget` stops when such a file is a rule of yours
 that you did not name. `--source` cannot check linked notes, because the source is in the file it does not
 read. It lists their ids so you can forget them one by one.

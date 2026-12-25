@@ -1165,7 +1165,8 @@ def test_a_source_can_be_forgotten_again(scratch_vault):
 
 
 @pytest.mark.parametrize("where, named", [
-    (".all41n14lla/erasures", False), ("backup/.all41n14lla/erasures", False), ("concepts", True), ("erasures", True)])
+    (".all41n14lla/erasures", False), ("backup/.all41n14lla/erasures", False), ("backup/.all41n14lla/Erasures", False),
+    ("concepts", True), ("erasures", True)])
 def test_only_a_receipt_is_no_leftover(scratch_vault, where, named):
     note_and(scratch_vault, source="notes.md")
     left = scratch_vault / where / "x-notes.md.json"
@@ -1202,14 +1203,25 @@ def test_blank_ends_do_not_make_a_rule_another_one(scratch_vault):
     assert run(scratch_vault, "forget", rule.id, "--yes").exit_code == 0 and not notes(scratch_vault)
 
 
-def test_two_names_of_one_file_are_two_notes(scratch_vault):
+@pytest.mark.parametrize("second", ["concepts/b.md", "archive/a.md"])
+def test_two_names_of_one_file_are_two_notes(scratch_vault, second):
     note = note_and(scratch_vault)
+    (scratch_vault / "archive").mkdir(exist_ok=True)
     try:
-        os.link(note.path, scratch_vault / "concepts/b.md")
+        os.link(note.path, scratch_vault / second)
     except OSError:
         pytest.skip("no hard links here")
     asked = run(scratch_vault, "forget", note.id, input="n\n").output
-    assert "they go too" in asked and str(scratch_vault / "concepts/b.md") in asked
+    assert "they go too" in asked and str(scratch_vault / second) in asked
+
+
+def test_a_file_renamed_only_in_letter_case_is_no_second_note(scratch_vault):
+    note = note_and(scratch_vault)
+    note.path.rename(note.path.with_name("A.md"))
+    if not note.path.exists():
+        pytest.skip("this disk tells letter case apart")
+    asked = run(scratch_vault, "forget", note.id, input="n\n").output
+    assert "go too" not in asked and "Aborted" in asked, asked
 
 
 @pytest.mark.parametrize("how", [os.link, os.symlink], ids=["hard link", "link"])
