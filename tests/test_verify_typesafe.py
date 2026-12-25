@@ -376,3 +376,16 @@ def test_recall_without_verify_never_touches_typesafe(scratch_vault, typesafe_en
     hits = recall(query="portable")
     assert len(hits) == 1
     assert "verified" not in hits[0] and "relevance" not in hits[0]
+
+
+def test_a_slow_answer_ends_at_the_deadline(monkeypatch):
+    import time
+
+    from tests.conftest import in_time
+
+    monkeypatch.setenv("ALL41N14LLA_VERIFY_BACKEND", "typesafe")
+    monkeypatch.setattr(verify_mod, "DEADLINE_S", 0.2)
+    monkeypatch.setattr(verify_mod, "_typesafe_key", lambda: time.sleep(30))
+    result = in_time(lambda: verify_mod.verify("x", _hits("one", "two")), 5)
+    assert len(result.hits) == 2 and result.verified is False
+    assert result.backend == "typesafe" and "took longer than" in result.reason

@@ -21,7 +21,7 @@ from watchdog.observers import Observer
 from watchdog.observers.api import BaseObserver
 
 from all41n14lla.engine.nodes import MemoryNode
-from all41n14lla.engine.storage import NODE_FOLDERS, Storage, default_db_path
+from all41n14lla.engine.storage import Storage, default_db_path, inside_vault
 
 
 class VaultEventHandler(FileSystemEventHandler):
@@ -34,28 +34,18 @@ class VaultEventHandler(FileSystemEventHandler):
 
     def _is_vault_node(self, path: Path) -> bool:
         """Return True if `path` is a markdown file inside a node-type folder."""
-        if path.suffix != ".md":
-            return False
-        # Must live at <vault>/<type-folder>/<file>.md
-        try:
-            parent = path.parent
-            if parent.parent != self.vault:
-                return False
-            if parent.name not in NODE_FOLDERS:
-                return False
-        except (OSError, ValueError):
-            return False
-        return True
+        return inside_vault(self.vault, path)
 
     def _upsert(self, path: Path) -> None:
         with self._lock:
             try:
                 node = MemoryNode.from_file(path)
-            except (OSError, KeyError, ValueError, TypeError) as exc:
-                logger.debug("skipping unparsable memory %s: %s", path, exc)
-                return
-            with Storage(self.db_path) as storage:
-                storage.upsert_node(node)
+                with Storage(self.db_path) as storage:
+                    storage.upsert_node(node)
+                    if not path.exists():  # deleted while it was read, so it must not come back
+                        storage.delete_node(node.id)
+            except Exception as exc:  # noqa: BLE001 — one bad note must not stop the watcher
+                logger.warning("Skipping %r after %s", str(path), type(exc).__name__)
 
     def _delete(self, path: Path) -> None:
         # We only know the path; the node id lives inside the file, which is

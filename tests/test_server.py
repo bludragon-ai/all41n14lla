@@ -8,25 +8,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
-from all41n14lla.engine.storage import NODE_FOLDERS, Storage, default_db_path
-
-
-def _make_vault(root: Path) -> Path:
-    for folder in NODE_FOLDERS:
-        (root / folder).mkdir(parents=True, exist_ok=True)
-    with Storage(default_db_path(root)):
-        pass
-    return root
-
-
-@pytest.fixture
-def scratch_vault(tmp_path: Path, monkeypatch) -> Path:
-    vault = _make_vault(tmp_path / "vault")
-    monkeypatch.setenv("ALL41N14LLA_VAULT", str(vault))
-    return vault
-
 
 def test_server_module_imports():
     """Importing the server should register the FastMCP tools without errors."""

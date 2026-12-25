@@ -91,6 +91,8 @@ is the front page, not the appendix. Convenience includes the confidence to adop
 
 ## Roadmap (each version ships whole — no half-features)
 
+*Written with 0.1. The version numbers here are the first plan. What shipped, and what is planned now, is in the [README roadmap](../README.md#roadmap).*
+
 | Version | Theme | Contents |
 |---|---|---|
 | **v0.2** | The power core | Two hemispheres + fusion recall + drift surfacing (TWO-BRAINS.md) |

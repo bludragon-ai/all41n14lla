@@ -47,6 +47,8 @@ One store, four retrieval policies. Episodes decay. Constraints do not. Patterns
 
 ## Where this goes
 
+*Written with 0.1. The version numbers here are the first plan. What shipped, and what is planned now, is in the [README roadmap](../README.md#roadmap).*
+
 **v0.1** ships the foundation: storage, the four node types, SQLite plus FTS5 indexing, and an MCP server that exposes `remember` / `recall` / `forget` / `inspect`. Lexical search, local, offline, portable.
 
 **v0.2** adds the interesting retrieval work: embedding-based semantic recall, pattern promotion from repeated episodes, decay on episodes, and a `consolidate` pass that runs on a schedule.

@@ -100,3 +100,46 @@ def test_floor_constraints_never_judged_or_dropped(scratch_vault: Path, monkeypa
     assert len(hits) == 1
     assert hits[0]["floor"] is True
     assert hits[0]["verified"] is True
+
+
+@pytest.mark.parametrize("asked, got", [(-5, 1), (0, 1), (3, 3), (50, 50), (10**9, 50)])
+def test_recall_limit_is_clamped(scratch_vault: Path, asked, got):
+    from all41n14lla.engine.nodes import MemoryNode, NodeType
+    from all41n14lla.server import recall
+
+    with Storage(default_db_path(scratch_vault)) as storage:
+        for i in range(60):
+            node = MemoryNode(type=NodeType.CONCEPT, content=f"widgets {i}")
+            node.write(scratch_vault / f"concepts/{i}.md")
+            storage.upsert_node(node)
+    assert len(recall("widgets", limit=asked)) == got
+
+
+@pytest.mark.parametrize("each, called", [(0.05, 12), (60, 1)], ids=["many slow answers", "one that never comes"])
+def test_all_hits_share_one_deadline(monkeypatch, each, called):
+    import time
+
+    from tests.conftest import in_time
+
+    monkeypatch.setattr(verify_mod, "DEADLINE_S", 0.4)
+    monkeypatch.delenv("ALL41N14LLA_VERIFY_BACKEND", raising=False)
+    calls = []
+    monkeypatch.setattr(verify_mod, "_judge", lambda *args: calls.append(1) or time.sleep(each))
+    hits = [{"id": str(i), "content": "x"} for i in range(50)]
+    start = time.monotonic()
+    result = in_time(lambda: verify_mod.verify("x", hits), 5)
+    assert time.monotonic() - start < 2
+    assert result.hits is hits and result.verified is False
+    assert "took longer than" in result.reason and result.backend == "ollama"
+    time.sleep(0.2)
+    assert len(calls) <= called, "the judge is still asked after the deadline"
+
+
+def test_the_reason_is_the_same_when_the_loop_sees_the_deadline_first(monkeypatch):
+    monkeypatch.setattr(verify_mod, "DEADLINE_S", -1)
+    result = verify_mod._verify_ollama("x", [{"id": "1", "content": "x"}])
+    assert result.verified is False and "took longer than" in result.reason
+
+
+def test_the_deadline_is_about_ten_seconds():
+    assert 5 <= verify_mod.DEADLINE_S <= 12

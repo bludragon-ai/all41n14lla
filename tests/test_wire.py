@@ -257,3 +257,62 @@ def test_cli_wire_empty_home_friendly_message(tmp_path: Path, monkeypatch):
     result = CliRunner().invoke(app, ["wire", "--dry-run"])
     assert result.exit_code == 0
     assert "No known MCP clients detected" in result.output
+
+
+def test_atomic_backup(tmp_path):
+    config = tmp_path / ".claude.json"
+    config.write_text("{}")
+    with config.open() as original:
+        wire_all(home=tmp_path, command=CMD)
+        wire_all(home=tmp_path, command=CMD, vault="/new", force=True)
+        assert config.with_name(config.name + BACKUP_SUFFIX).read_text() == "{}"
+        assert original.read() == "{}"
+
+
+@pytest.mark.parametrize("name", [".claude.json", ".codex/config.toml"])
+def test_wire_changed(tmp_path, name, monkeypatch):
+    config = tmp_path / name
+    config.parent.mkdir(exist_ok=True)
+    config.write_text("")
+    original = Path.open
+    reads = 0
+
+    def concurrent(path, *args, **kwargs):
+        nonlocal reads
+        if path == config:
+            reads += 1
+            if reads == 2:
+                with original(config, "w") as f:
+                    f.write("changed")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", concurrent)
+    result, = wire_all(home=tmp_path, command=CMD)
+    assert result.status == ERROR
+    assert config.read_text() == "changed"
+
+
+@pytest.mark.parametrize("name", [".claude.json", ".codex/config.toml"])
+def test_linked_config_stays_a_link(tmp_path, name):
+    real = tmp_path / "dotfiles" / "config"
+    real.parent.mkdir()
+    real.write_text("")
+    config = tmp_path / name
+    config.parent.mkdir(exist_ok=True)
+    config.symlink_to(real)
+    result, = wire_all(home=tmp_path, command=CMD)
+    assert result.status == WIRED and result.config == config
+    assert config.is_symlink()
+    assert "all41n14lla" in real.read_text()
+    # The backup sits next to the link, where the message says, not in the dotfiles folder.
+    assert config.with_name(config.name + BACKUP_SUFFIX).exists()
+    assert [p.name for p in real.parent.iterdir()] == ["config"]
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o600, 0o640])
+def test_config_keeps_its_file_mode(tmp_path, mode):
+    config = tmp_path / ".claude.json"
+    config.write_text("{}")
+    config.chmod(mode)
+    wire_all(home=tmp_path, command=CMD)
+    assert config.stat().st_mode & 0o777 == mode

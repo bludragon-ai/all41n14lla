@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -11,18 +12,27 @@ logger = logging.getLogger(__name__)
 import typer
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from all41n14lla import __version__
+from all41n14lla.devour import visible
 from all41n14lla.engine.nodes import MemoryNode, NodeType
 from all41n14lla.engine.retrieval import retrieve
 from all41n14lla.engine.search import search as fts_search
 from all41n14lla.engine.storage import (
     NODE_FOLDERS,
     Storage,
+    capped_links,
     default_db_path,
     folder_for,
+    index_link_out,
+    inside_vault,
+    is_linked_note,
+    linked_notes,
+    out_of_reach,
+    why_not,
 )
-from all41n14lla.persona import Persona, persona_text, write_persona
+from all41n14lla.persona import Persona, persona_refused, persona_text, write_persona
 from all41n14lla.reincarnate import QUESTIONS, load_answers
 from all41n14lla.reincarnate import reincarnate as _reincarnate
 
@@ -32,6 +42,21 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+
+
+def _say(*parts: str | tuple[str, str]) -> None:
+    """Print words, or (words, style). What a note, a file name or an argument says is shown as it
+    is: never read as markup, and without the characters a terminal would act on."""
+    line = Text()
+    for part in parts:
+        words, style = part if isinstance(part, tuple) else (part, "")
+        line.append(visible(words, keep="\n"), style)
+    console.print(line)
+
+
+def _cell(words: str) -> Text:
+    return Text(visible(words))
+
 
 def _default_vault() -> Path:
     """Default vault: ``$ALL41N14LLA_VAULT`` if set, else ``~/.all41n14lla/``.
@@ -59,7 +84,13 @@ def _vault_option() -> Path:
 
 
 def _resolve_vault(vault: Path) -> Path:
-    return vault.expanduser().resolve()
+    """The real vault folder. Stops when its index would be written outside of it."""
+    vault = vault.expanduser().resolve()
+    refused = index_link_out(default_db_path(vault))
+    if refused:
+        _say((refused, "red"))
+        raise typer.Exit(1)
+    return vault
 
 
 def _resolve_type(name: str) -> NodeType:
@@ -67,7 +98,7 @@ def _resolve_type(name: str) -> NodeType:
         return NodeType(name.lower())
     except ValueError:
         valid = ", ".join(t.value for t in NodeType)
-        console.print(f"[red]Unknown type '{name}'. Valid: {valid}[/red]")
+        _say((f"Unknown type '{name}'. Valid: {valid}", "red"))
         raise typer.Exit(1)
 
 
@@ -92,9 +123,7 @@ def init(
     """Scaffold a new memory vault. Add --name/--address/--tone for an optional persona."""
     path = _resolve_vault(path)
     if path.exists() and any(path.iterdir()):
-        console.print(
-            f"[yellow]⚠ {path} exists and is not empty. Refusing to overwrite.[/yellow]"
-        )
+        _say((f"⚠ {path} exists and is not empty. Refusing to overwrite.", "yellow"))
         raise typer.Exit(1)
 
     persona_fields = {"name": name, "address": address, "tone": tone}
@@ -123,9 +152,9 @@ def init(
 
     if provided:
         write_persona(path, Persona(name=name, address=address, tone=tone))
-        console.print(f"[green]✓ Vault initialized at {path} with persona '{name}'[/green]")
+        _say((f"✓ Vault initialized at {path} with persona '{name}'", "green"))
     else:
-        console.print(f"[green]✓ Vault initialized at {path}[/green]")
+        _say((f"✓ Vault initialized at {path}", "green"))
 
 
 @app.command()
@@ -154,9 +183,9 @@ def reincarnate(
             given[q.key] = typer.prompt("  ›", default="", show_default=False)
         console.print()
     try:
-        _reincarnate(path, given, say=console.print)
+        _reincarnate(path, given, say=_say)
     except FileExistsError as exc:
-        console.print(f"[yellow]⚠ {exc}[/yellow]")
+        _say((f"⚠ {exc}", "yellow"))
         raise typer.Exit(1)
     if wire:
         from all41n14lla import wire as wiring
@@ -165,7 +194,7 @@ def reincarnate(
         if not results:
             console.print("[yellow]No known MCP clients detected — nothing wired.[/yellow]")
         for r in results:
-            console.print(f"《Confirmed.》 {r.client}: {r.status} · {r.config}")
+            _say(f"《Confirmed.》 {r.client}: {r.status} · {r.config}")
 
 
 @app.command()
@@ -186,14 +215,19 @@ def devour(
 
     vault = _resolve_vault(vault)
     if not vault.exists():
-        console.print(f"[red]No vault at {vault}. Run `all41n14lla reincarnate` first.[/red]")
+        _say((f"No vault at {vault}. Run `all41n14lla reincarnate` first.", "red"))
         raise typer.Exit(1)
-    console.print(f"《Notice.》 Predator: analyzing {target} …")
+    _say(f"《Notice.》 Predator: analyzing {target} …")
     try:
         a = analyze(target, existing_source_hashes(vault), max_files=max_files)
     except FileNotFoundError:
-        console.print(f"[red]No such path: {target}[/red]")
+        _say((f"No such path: {target}", "red"))
         raise typer.Exit(1)
+    if a.links_refused:
+        console.print(
+            f"[yellow]{a.links_refused} link(s) skipped.[/yellow] "
+            "Devour does not follow links. Name the real path to read it."
+        )
     if not a.candidates:
         console.print(
             f"《Report.》 Nothing to gain. {a.files_read} file(s) read, {a.files_skipped} skipped, "
@@ -206,29 +240,32 @@ def devour(
     table.add_column("preview", overflow="fold")
     table.add_column("where", overflow="fold")
     for i, c in enumerate(a.candidates, 1):
-        table.add_row(str(i), c.kind.value, (c.content[:110] + "…") if len(c.content) > 110 else c.content, c.where)
+        table.add_row(str(i), c.kind.value, _cell(c.content), _cell(c.where))
     console.print(table)
     if a.truncated:
         console.print(f"[yellow]Stopped at {max_files} files; raise --max-files to read more.[/yellow]")
     if interactive:
-        picks = [i for i, c in enumerate(a.candidates, 1) if typer.confirm(f"  devour #{i} [{c.skill}]?", default=False)]
+        picks = [i for i, c in enumerate(a.candidates, 1) if typer.confirm(f"{c.content}\n  devour #{i} [{c.skill}]?", default=False)]
         if not picks:
             console.print("《Report.》 Nothing devoured.")
             return
-        written = consume(vault, a, picks, say=console.print)
     elif accept is not None:
         try:
             picks = parse_accept(accept, len(a.candidates))
         except ValueError as exc:
-            console.print(f"[red]{exc}[/red]")
+            _say((str(exc), "red"))
             raise typer.Exit(1)
-        written = consume(vault, a, picks, say=console.print)
     else:
         console.print(
             "《Report.》 Nothing devoured. Re-run with [bold]--accept all[/bold] or "
             "[bold]--accept 1,3,5[/bold] to consume, or [bold]-i[/bold] to choose one by one."
         )
         return
+    try:
+        written = consume(vault, a, picks, say=_say)
+    except ValueError as exc:
+        _say((str(exc), "red"))
+        raise typer.Exit(1)
     console.print(f"《Report.》 {len(written) - 1} memories gained; the meal is episode {written[-1].id[:8]}.")
 
 
@@ -239,7 +276,7 @@ def evolve(vault: Path = _vault_option()) -> None:
 
     vault = _resolve_vault(vault)
     if not vault.exists():
-        console.print(f"[red]No vault at {vault}.[/red]")
+        _say((f"No vault at {vault}.", "red"))
         raise typer.Exit(1)
     e = evolution(vault)
     table = Table(title="Evolution")
@@ -257,6 +294,10 @@ def evolve(vault: Path = _vault_option()) -> None:
 def persona(vault: Path = _vault_option()) -> None:
     """Print the vault's persona, if one has been set."""
     vault = _resolve_vault(vault)
+    refused = persona_refused(vault)
+    if refused:
+        _say((refused, "red"))
+        raise typer.Exit(1)
     text = persona_text(vault)
     if text is None:
         console.print(
@@ -265,7 +306,7 @@ def persona(vault: Path = _vault_option()) -> None:
             "or write PERSONA.md into it directly."
         )
         raise typer.Exit(1)
-    console.print(text)
+    _say(text)
 
 
 @app.command()
@@ -292,6 +333,17 @@ def serve(
     )
 
 
+def _report_linked_notes(vault: Path) -> None:
+    linked = linked_notes(vault)
+    if linked:
+        _say(
+            ("⚠", "yellow"),
+            f" {len(linked)} note(s) refused because they are links. "
+            "Recall does not show them. Put the real files in the vault. "
+            f"First: {linked[0].relative_to(vault)}",
+        )
+
+
 def _doctor_constraint_floor(storage: Storage) -> None:
     """Report constraint-floor health: count, untagged rules, tag hotspots.
 
@@ -308,10 +360,10 @@ def _doctor_constraint_floor(storage: Storage) -> None:
     constraints: list[MemoryNode] = []
     for row in rows:
         p = Path(row["path"])
-        if p.exists():
+        if inside_vault(storage.db_path.parent.parent, p) and p.exists():
             try:
                 constraints.append(MemoryNode.from_file(p))
-            except (OSError, KeyError, ValueError, TypeError) as exc:
+            except (OSError, ValueError) as exc:
                 logger.debug("skipping unparsable constraint %s: %s", p, exc)
                 continue
     console.print(
@@ -327,19 +379,21 @@ def _doctor_constraint_floor(storage: Storage) -> None:
 
     untagged = [c for c in constraints if not _floor_visible(c)]
     if untagged:
-        console.print(
-            f"[yellow]⚠[/yellow] {len(untagged)} constraint(s) have no floor-visible tags — "
+        _say(
+            ("⚠", "yellow"),
+            f" {len(untagged)} constraint(s) have no floor-visible tags — "
             "the floor is tag-scoped, so these can never be guaranteed-surfaced. "
-            f"First: {untagged[0].id[:8]}"
+            f"First: {untagged[0].id[:8]}",
         )
     tag_counts = Counter(
         str(tag).lower() for c in constraints for tag in c.tags
     )
     hot = [(t, n) for t, n in tag_counts.most_common() if n > 20]
     for tag, n in hot:
-        console.print(
-            f"[yellow]⚠[/yellow] tag hotspot: '{tag}' is on {n} constraints — "
-            "recalls overlapping it approach the floor cap (50); consider splitting"
+        _say(
+            ("⚠", "yellow"),
+            f" tag hotspot: '{tag}' is on {n} constraints — "
+            "recalls overlapping it approach the floor cap (50); consider splitting",
         )
 
 
@@ -359,23 +413,20 @@ def doctor(vault: Path = _vault_option()) -> None:
 
     vault = _resolve_vault(vault)
     if vault.exists():
-        console.print(f"[green]✓[/green] vault: {vault}")
+        _say(("✓", "green"), f" vault: {vault}")
         db = default_db_path(vault)
         if db.exists():
             with Storage(db) as storage:
                 count = storage.conn.execute(
                     "SELECT COUNT(*) FROM nodes"
                 ).fetchone()[0]
-                console.print(f"[green]✓[/green] index: {db} ({count} nodes)")
+                _say(("✓", "green"), f" index: {db} ({count} nodes)")
                 _doctor_constraint_floor(storage)
         else:
-            console.print(
-                f"[yellow]⚠[/yellow] no index yet at {db} — run `remember` or `reconcile`"
-            )
+            _say(("⚠", "yellow"), f" no index yet at {db} — run `remember` or `reconcile`")
+        _report_linked_notes(vault)
     else:
-        console.print(
-            f"[yellow]⚠[/yellow] no vault at {vault} — run `all41n14lla init`"
-        )
+        _say(("⚠", "yellow"), f" no vault at {vault} — run `all41n14lla init`")
 
 
 @app.command()
@@ -397,14 +448,12 @@ def remember(
     """Write a new memory to the vault and index it."""
     vault = _resolve_vault(vault)
     if not vault.exists():
-        console.print(
-            f"[red]No vault at {vault}. Run `all41n14lla init` first.[/red]"
-        )
+        _say((f"No vault at {vault}. Run `all41n14lla init` first.", "red"))
         raise typer.Exit(1)
 
     nt = _resolve_type(node_type)
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
-    link_list = [link.strip() for link in links.split(",") if link.strip()]
+    link_list = capped_links([link.strip() for link in links.split(",") if link.strip()])
 
     answer_list = [a.strip() for a in (answers or []) if a.strip()]
 
@@ -412,16 +461,19 @@ def remember(
         type=nt, content=content, tags=tag_list, links=link_list, answers=answer_list
     )
     file_path = vault / folder_for(nt) / f"{node.id}.md"
-    node.write(file_path)
-
+    if not inside_vault(vault, file_path):
+        raise typer.BadParameter("Unsafe path outside vault")
     with Storage(default_db_path(vault)) as storage:
+        try:
+            node.write(file_path)
+        except ValueError as exc:
+            _say((str(exc), "red"))
+            raise typer.Exit(1) from None
         storage.upsert_node(node)
         if nt is NodeType.EPISODE and link_list:
             storage.increment_edges(link_list)
 
-    console.print(
-        f"[green]✓ Remembered[/green] {nt.value}/{node.id[:8]} — {file_path}"
-    )
+    _say(("✓ Remembered", "green"), f" {nt.value}/{node.id[:8]} — {file_path}")
 
 
 @app.command()
@@ -444,7 +496,7 @@ def recall(
         console.print("[yellow]No matches.[/yellow]")
         return
 
-    table = Table(title=f'Results for "{query}"', show_lines=False)
+    table = Table(title=_cell(f'Results for "{query}"'), show_lines=False)
     table.add_column("score", justify="right")
     table.add_column("type")
     table.add_column("id", overflow="fold")
@@ -456,7 +508,7 @@ def recall(
             if node.id in outcome.floor_ids
             else node.type.value
         )
-        table.add_row(f"{score:.2f}", type_label, node.id[:8], preview)
+        table.add_row(f"{score:.2f}", type_label, _cell(node.id[:8]), _cell(preview))
     console.print(table)
     if outcome.floor_ids:
         console.print(
@@ -469,6 +521,30 @@ def recall(
         )
 
 
+def _report_left_in_place(said: str | None) -> None:
+    if said:
+        _say(said)
+
+
+def _check_erasure(problem: str | None, receipt: str) -> None:
+    if problem:
+        _say(("Erasure not finished.", "red"), f" {problem} Receipt: {receipt}")
+        raise typer.Exit(1)
+
+
+def _report_unchecked_links(vault: Path) -> None:
+    """--source reads each note's source from its file, and a linked file is never read."""
+    with Storage(default_db_path(vault)) as storage:
+        ids = sorted(storage.linked_rows(vault))
+    if ids:
+        console.print(
+            f"[yellow]⚠[/yellow] {len(ids)} linked note(s) not checked, because their source is only "
+            "in the linked file. If one of them must go, run `all41n14lla forget -- <id>`:"
+        )
+        for ident in ids:
+            _say(f"  {ident}")
+
+
 @app.command()
 def forget(
     node_id: str = typer.Argument(None, help="Node id (first 8 chars or full). Omit when using --source."),
@@ -479,25 +555,51 @@ def forget(
     confirm: bool = typer.Option(
         False, "--yes", "-y", help="Skip the confirmation prompt"
     ),
+    exact: bool = typer.Option(False, "--exact", help="NODE_ID is a whole id, not the start of one."),
     vault: Path = _vault_option(),
 ) -> None:
     """Delete a memory by id, or every memory from a --source. Every erasure writes a receipt."""
-    from all41n14lla.erase import erase, find_by_source
+    from all41n14lla.erase import (
+        deleted_too,
+        erase,
+        erase_ids,
+        find_by_source,
+        index_unusable,
+        look_for,
+        not_scrubbed,
+        receipts_link_out,
+        what_a_link_loses,
+    )
 
     vault = _resolve_vault(vault)
+    refused = receipts_link_out(vault)
+    if refused:
+        _say((f"{refused} Nothing was deleted.", "red"))
+        raise typer.Exit(1)
     if source:
-        victims = find_by_source(vault, source)
+        unread: list[Path] = []
+        victims = find_by_source(vault, source, unread)
         if not victims:
-            console.print(f"[red]No memories carry source '{source}'.[/red]")
+            _say((f"No memories carry source '{source}'.", "red"))
+            for path in unread:
+                _say(f"Not checked, because it cannot be read: {path}")
+            _report_unchecked_links(vault)
             raise typer.Exit(1)
-        console.print(f"《Notice.》 {len(victims)} memor{'y' if len(victims) == 1 else 'ies'} from '{source}':")
+        _say(f"《Notice.》 {len(victims)} memor{'y' if len(victims) == 1 else 'ies'} from '{source}':")
         for n in victims:
-            console.print(f"  {n.type.value:<10} {n.id[:8]}  {n.content[:70]}")
+            _say(f"  {n.type.value:<10} {n.id[:8]}  {n.content[:70]}")
         if not confirm and not typer.confirm("Erase them?"):
             console.print("[yellow]Aborted. Nothing erased.[/yellow]")
             raise typer.Exit(0)
-        r = erase(vault, victims, source=source)
-        console.print(
+        try:
+            r = erase(vault, victims, source=source)
+        except ValueError as exc:
+            _say((str(exc), "red"))
+            raise typer.Exit(1) from None
+        _report_unchecked_links(vault)
+        _report_left_in_place(r.left_in_place())
+        _check_erasure(r.unfinished(), r.path)
+        _say(
             f"《Report.》 Erased {r.count}. Re-scan for '{source}': {r.remaining_after_rescan} remain. "
             f"Receipt: {r.path}"
         )
@@ -506,35 +608,64 @@ def forget(
     if len(ident) < 8:
         console.print("[red]id must be at least the first 8 characters[/red]")
         raise typer.Exit(1)
-    like = ident.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    with Storage(default_db_path(vault)) as storage:
-        rows = storage.conn.execute(
-            "SELECT id, path FROM nodes WHERE id LIKE ? ESCAPE '\\'", (f"{like}%",)
-        ).fetchall()
-        if not rows:
-            console.print(f"[red]No node matches '{node_id}'[/red]")
-            raise typer.Exit(1)
-        if len(rows) > 1:
-            console.print(
-                f"[red]Ambiguous — '{node_id}' matches {len(rows)} nodes. "
-                "Use the full id.[/red]"
+    try:
+        with Storage(default_db_path(vault)) as storage:
+            rows = storage.find_rows(ident, exact)
+    except sqlite3.Error as exc:
+        _say((index_unusable(exc), "red"))
+        raise typer.Exit(1) from None
+    if not rows:
+        _say((f"No node matches '{node_id}'", "red"))
+        raise typer.Exit(1)
+    if len(rows) > 1:
+        _say((f"Ambiguous — '{node_id}' matches {len(rows)} nodes. Use the full id.", "red"))
+        if any(row["id"] == ident for row in rows):
+            _say("One of them has exactly this id. Add --exact for that one.")
+        raise typer.Exit(1)
+    target_id = rows[0]["id"]
+    target_path = Path(rows[0]["path"])
+    linked = is_linked_note(vault, target_path)
+    found, unsure = look_for(vault, target_id)
+    copies = [n.path for n in found if n.path]
+    if not confirm:
+        _say(f"About to delete {target_id} at {target_path}")
+        if linked:
+            _say(what_a_link_loses(target_path, copies))
+        if not typer.confirm("Continue?"):
+            console.print("[yellow]Aborted.[/yellow]")
+            raise typer.Exit(0)
+    if not linked and out_of_reach(vault, target_path):
+        _say((f"{target_path} cannot be read. Nothing was deleted.", "red"))
+        raise typer.Exit(1)
+    if not linked and not inside_vault(vault, target_path):
+        raise typer.BadParameter("Unsafe path outside vault")
+    if not linked and target_path.exists():
+        try:
+            node = MemoryNode.from_file(target_path)
+        except (OSError, ValueError):
+            _say(
+                (f"{target_path} cannot be read as a memory note. Nothing was deleted.", "red"),
+                " Fix it, or delete the file yourself and run `all41n14lla reconcile`.",
             )
-            raise typer.Exit(1)
-        target_id = rows[0]["id"]
-        target_path = Path(rows[0]["path"])
-        if not confirm:
-            console.print(f"About to delete {target_id} at {target_path}")
-            if not typer.confirm("Continue?"):
-                console.print("[yellow]Aborted.[/yellow]")
-                raise typer.Exit(0)
-    node = MemoryNode.from_file(target_path) if target_path.exists() else None
-    if node is None:
+            raise typer.Exit(1) from None
+        if node.id != target_id:
+            raise typer.BadParameter("The indexed file now holds a different id")
+    if not copies and not linked and not unsure:
         with Storage(default_db_path(vault)) as storage:
             storage.delete_node(target_id)
-        console.print(f"[green]✓ Forgot[/green] {target_id[:8]} (file was already gone)")
+            problem = storage.finish_erasure()
+        _check_erasure(not_scrubbed(problem) if problem else None, "none, the file was already gone")
+        _say(("✓ Forgot", "green"), f" {target_id[:8]} (file was already gone)")
         return
-    r = erase(vault, [node], source=None)
-    console.print(f"[green]✓ Forgot[/green] {target_id[:8]} · receipt: {r.path}")
+    try:
+        r = erase_ids(vault, {target_id})
+    except ValueError as exc:
+        _say((str(exc), "red"))
+        raise typer.Exit(1) from None
+    _report_left_in_place(r.left_in_place())
+    _report_left_in_place(deleted_too(copies) if linked else None)
+    _check_erasure(r.unfinished(), r.path)
+    _say(("✓ Forgot", "green"), f" {target_id[:8]} · receipt: {r.path}")
 
 
 @app.command()
@@ -545,22 +676,24 @@ def inspect(
     """Show a node's details plus its top co-occurrence neighbors."""
     vault = _resolve_vault(vault)
     with Storage(default_db_path(vault)) as storage:
-        rows = storage.conn.execute(
-            "SELECT id, path FROM nodes WHERE id LIKE ?", (f"{query_or_id}%",)
-        ).fetchall()
+        rows = storage.find_rows(query_or_id)
 
         node: MemoryNode | None = None
         if len(rows) == 1:
             target_path = Path(rows[0]["path"])
-            if target_path.exists():
-                node = MemoryNode.from_file(target_path)
+            if inside_vault(vault, target_path) and target_path.exists():
+                try:
+                    node = MemoryNode.from_file(target_path)
+                except (OSError, ValueError):
+                    _say((f"{target_path} cannot be read as a memory note.", "red"))
+                    raise typer.Exit(1) from None
         else:
             hits = fts_search(storage, query_or_id, limit=1)
             if hits:
                 node, _ = hits[0]
 
         if node is None:
-            console.print(f"[yellow]No match for '{query_or_id}'[/yellow]")
+            _say((f"No match for '{query_or_id}'", "yellow"))
             raise typer.Exit(1)
 
         edges = storage.conn.execute(
@@ -574,13 +707,13 @@ def inspect(
             (node.id, node.id),
         ).fetchall()
 
-    console.print(f"[bold cyan]{node.type.value}[/bold cyan] {node.id}")
+    _say((node.type.value, "bold cyan"), f" {node.id}")
     if node.tags:
-        console.print(f"[dim]tags:[/dim] {', '.join(node.tags)}")
+        _say(("tags:", "dim"), f" {', '.join(node.tags)}")
     if node.links:
-        console.print(f"[dim]links:[/dim] {', '.join(link[:8] for link in node.links)}")
+        _say(("links:", "dim"), f" {', '.join(link[:8] for link in node.links)}")
     console.print()
-    console.print(node.content.strip())
+    _say(node.content.strip())
 
     if edges:
         console.print()
@@ -588,7 +721,7 @@ def inspect(
         table.add_column("weight", justify="right")
         table.add_column("neighbor id")
         for row in edges:
-            table.add_row(f"{float(row['weight']):.2f}", row["neighbor_id"][:8])
+            table.add_row(f"{float(row['weight']):.2f}", _cell(row["neighbor_id"][:8]))
         console.print(table)
     else:
         console.print()
@@ -603,16 +736,47 @@ def consolidate() -> None:
 
 @app.command()
 def reconcile(vault: Path = _vault_option()) -> None:
-    """Re-scan the vault and rebuild the index to match disk."""
+    """Re-scan the vault, rebuild the index to match disk and clear deleted text out of it."""
+    from all41n14lla.erase import open_receipts, receipts_link_out, settle
+
     vault = _resolve_vault(vault)
     if not vault.exists():
-        console.print(f"[red]No vault at {vault}.[/red]")
+        _say((f"No vault at {vault}.", "red"))
         raise typer.Exit(1)
-    with Storage(default_db_path(vault)) as storage:
-        indexed, removed = storage.reconcile(vault)
+    maybe_left = "Deleted text may still be in the index files, because"
+    try:
+        with Storage(default_db_path(vault)) as storage:
+            indexed, removed = storage.reconcile(vault)
+            # Listed before the scrub: a receipt written after it is not settled by it.
+            no_receipts = receipts_link_out(vault)
+            receipts = [] if no_receipts else open_receipts(vault, storage)
+            problem = storage.finish_erasure()
+            unread = storage.unread
+    except sqlite3.Error as exc:
+        _say(("Not reconciled.", "red"), f" {maybe_left} {why_not(exc)}")
+        raise typer.Exit(1)
     console.print(
         f"[green]✓ Reconciled[/green] — indexed {indexed} files, removed {removed} stale rows"
     )
+    _report_linked_notes(vault)
+    if unread:
+        console.print(
+            "[red]Not everything could be checked.[/red] What cannot be read keeps its index entries. "
+            "A note must be a file of at most 5 MB, with whole front matter of at most 64 KB, that you may "
+            "read. Fix or delete these, then run `all41n14lla reconcile` again:"
+        )
+        for path in unread:
+            _say(f"  {path} cannot be read")
+    if problem:
+        _say(("Index not scrubbed.", "red"), f" {maybe_left} {problem}")
+        raise typer.Exit(1)
+    console.print("[green]✓[/green] The text of notes deleted by this version is out of the index files.")
+    if receipts:
+        _say(f"Settled {len(receipts)} open receipt(s). Record: {settle(vault, receipts)}")
+    if no_receipts:
+        _say(("Receipts not checked.", "red"), f" {no_receipts}")
+    if unread or no_receipts:
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -678,7 +842,7 @@ def wire(
     table.add_column("config", overflow="fold")
     table.add_column("detail", overflow="fold")
     for r in results:
-        table.add_row(r.client, styles.get(r.status, r.status), str(r.config), r.detail)
+        table.add_row(r.client, styles.get(r.status, r.status), _cell(str(r.config)), _cell(r.detail))
     console.print(table)
 
     if any(r.status == wiring.WIRED for r in results):

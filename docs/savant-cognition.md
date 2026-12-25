@@ -54,6 +54,8 @@ The `all41n14lla` translation is boring on purpose: **markdown files on disk**. 
 
 I want to be precise about what is shipping in this release and what is not, because the thesis is complete but the implementation is staged.
 
+*Written with 0.1. The version numbers here are the first plan. What shipped, and what is planned now, is in the [README roadmap](../README.md#roadmap).*
+
 **v0.1 has the shape.** Four node types, markdown on disk, SQLite with FTS5 indexing, MCP stdio server, watchdog reconciliation, typed retrieval with the per-type policies described above. Constraints are guaranteed-surface. The pathways edges table exists and increments on every episode write. The frame is right. What v0.1 does *not* have is embeddings — retrieval is lexical (FTS5 BM25 plus type-aware re-ranking), not semantic. If you want vector-based similarity search today, v0.1 is not that.
 
 **v0.2 adds the dynamics.** Embedding-based semantic recall alongside the lexical index — a local-first hybrid, similar in spirit to what Basic Memory already does with FastEmbed. Pattern promotion from repeated episodes, using the pathways edge weights. Decay on episodes so old events fall out of recall naturally. A scheduled `consolidate` pass that runs pattern promotion and decay together. That is the release that turns the static typing into a self-organizing system.

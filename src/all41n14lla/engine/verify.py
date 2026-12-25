@@ -20,7 +20,8 @@ Failure contract (both backends): verification must NEVER break recall. Any
 missing key, transport error, timeout, non-2xx status (401, 429, 529, ...),
 or malformed response aborts the filter and the caller returns the unfiltered
 hits flagged ``verified: false`` with a one-line ``reason``. No retries: a
-recall must stay fast, and a 429 simply degrades to unfiltered.
+recall must stay fast, and a 429 simply degrades to unfiltered. All hits
+together get ``DEADLINE_S``; past it the unfiltered hits go back too.
 
 Secrets: the TypeSafe key is read from ``TYPESAFE_API_KEY`` or, on macOS,
 the login keychain (service ``TYPESAFE_API_KEY``). It is only ever placed in
@@ -33,9 +34,13 @@ import math
 import os
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass
 
 import httpx
+
+DEADLINE_S = 10.0  # for the whole pass, however many hits there are and however slow the answers
 
 # --- ollama backend -------------------------------------------------------
 
@@ -92,6 +97,10 @@ class VerifyResult:
     backend: str = "ollama"
 
 
+def _too_slow(hits: list[dict], backend: str) -> VerifyResult:
+    return VerifyResult(hits, False, f"{backend} took longer than {DEADLINE_S:g} seconds", backend)
+
+
 def _judge(client: httpx.Client, query: str, content: str) -> bool:
     """True = keep. Unparseable answers keep the hit (drop only on a clear no)."""
     resp = client.post(
@@ -110,13 +119,15 @@ def _judge(client: httpx.Client, query: str, content: str) -> bool:
 
 
 def _verify_ollama(query: str, hits: list[dict]) -> VerifyResult:
+    end = time.monotonic() + DEADLINE_S
+    kept = []
     try:
         with httpx.Client() as client:
-            kept = [
-                h
-                for h in hits
-                if h.get("floor") or _judge(client, query, h["content"])
-            ]
+            for h in hits:
+                if time.monotonic() > end:  # nobody waits for the rest any more
+                    return _too_slow(hits, "ollama")
+                if h.get("floor") or _judge(client, query, h["content"]):
+                    kept.append(h)
         return VerifyResult(kept, True, backend="ollama")
     except Exception as exc:  # noqa: BLE001 — any failure degrades to unfiltered, by contract
         return VerifyResult(
@@ -276,9 +287,15 @@ def verify(query: str, hits: list[dict]) -> VerifyResult:
     name = backend_name()
     if not hits:
         return VerifyResult(hits, True, backend=name)
-    if name == "typesafe":
-        return _verify_typesafe(query, hits)
-    return _verify_ollama(query, hits)
+    judge = _verify_typesafe if name == "typesafe" else _verify_ollama
+    # In a thread, because a timeout per request does not stop a judge that answers bit by bit.
+    answers: list[VerifyResult] = []
+    worker = threading.Thread(target=lambda: answers.append(judge(query, hits)), daemon=True)
+    worker.start()
+    worker.join(DEADLINE_S)
+    if answers:
+        return answers[0]
+    return _too_slow(hits, name)
 
 
 def verify_hits(query: str, hits: list[dict]) -> tuple[list[dict], bool]:

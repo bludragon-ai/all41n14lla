@@ -24,8 +24,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
-from all41n14lla.engine.nodes import MemoryNode, NodeType
-from all41n14lla.engine.storage import Storage, default_db_path, folder_for
+from all41n14lla.engine.nodes import MemoryNode, NodeType, read_file
+from all41n14lla.engine.storage import (
+    Storage,
+    default_db_path,
+    folder_for,
+    index_link_out,
+    inside_vault,
+)
+from all41n14lla.erase import iter_nodes
 from all41n14lla.reincarnate import act_tags
 
 TEXT_EXT = {".md", ".markdown", ".txt", ".rst", ".py", ".js", ".ts", ".tsx", ".jsx", ".rs", ".go", ".sh", ".rb"}
@@ -34,10 +41,14 @@ SKIP_DIRS = {".git", "node_modules", "dist", "build", ".venv", "venv", "__pycach
              ".expo", "target", ".cache", ".idea", ".vscode", "coverage", ".tox", ".mypy_cache", ".ruff_cache"}
 MAX_FILES = 200
 MAX_BYTES = 200_000
+MEAL_LINKS = 1000  # ids the episode of one meal may list, so that its front matter stays readable
 CONCEPT_CAP = 600
 RULE_CAP = 300
 _RULE = re.compile(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*)?(never|always|must not|must never|do not|don't|do NOT)\b", re.IGNORECASE)
-_HEADING = re.compile(r"^#{1,3}\s+(.+?)\s*#*\s*$")
+# Characters a terminal acts on instead of showing: C0 and C1 controls (ESC included), the marks
+# that reorder text, and the invisible tag letters. Any of them could hide words from the reader.
+_UNSEEN = re.compile("[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]")
+_HEADING = re.compile(r"^#{1,3}\s+(.*)$")
 
 
 @dataclass(frozen=True)
@@ -51,6 +62,8 @@ class Candidate:
 
     @property
     def skill(self) -> str:
+        if self.kind is NodeType.CONSTRAINT:
+            return f"{visible(Path(self.source).name)} · rule"
         return self.tags[-1]
 
 
@@ -60,8 +73,16 @@ class Analysis:
     candidates: list[Candidate] = field(default_factory=list)
     files_read: int = 0
     files_skipped: int = 0
+    links_refused: int = 0  # the part of files_skipped that was links
     already_devoured: int = 0
     truncated: bool = False
+
+
+def visible(text: str, keep: str = "") -> str:
+    """*text* without the characters that could hide part of it. Tabs and line ends become spaces."""
+    return _UNSEEN.sub(
+        lambda m: m[0] if m[0] in keep else " " if m[0].isspace() else "", text
+    )
 
 
 def _sha(data: bytes) -> str:
@@ -97,13 +118,15 @@ def _iter_files(root: Path, on_skip: Callable[[Path], None] | None = None):
                 break
         if through_link:
             continue
-        if p.name.startswith(".") and p.is_file():
-            continue
         if p.is_symlink():
             if on_skip:
                 on_skip(p)
             continue
-        if p.is_file() and p.resolve().is_relative_to(real_root):
+        if not p.resolve().is_relative_to(real_root):
+            if on_skip:
+                on_skip(p)
+            continue
+        if not p.name.startswith(".") and p.is_file():
             yield p
 
 
@@ -111,7 +134,7 @@ def _title(text: str, fallback: str) -> str:
     for line in text.splitlines():
         m = _HEADING.match(line)
         if m:
-            return m.group(1).strip()
+            return m.group(1).rstrip().rstrip("#").strip()
     return fallback
 
 
@@ -135,7 +158,7 @@ def _first_paragraph(text: str) -> str:
 
 def _docstring(text: str, ext: str) -> str:
     if ext == ".py":
-        m = re.match(r'\s*(?:#[^\n]*\n|\s)*?[rub]*("""|\'\'\')(.*?)\1', text, re.DOTALL)
+        m = re.match(r'(?:#[^\n]*\n|\s)*[rub]*("""|\'\'\')(.*?)\1', text, re.DOTALL)
         if m:
             return " ".join(m.group(2).split())
     lines: list[str] = []
@@ -157,76 +180,71 @@ def _relative(root: Path, p: Path) -> str:
 def analyze(root: Path, existing_hashes: set[str] | None = None, max_files: int = MAX_FILES) -> Analysis:
     """Read one path and propose memories. Reads text only; writes nothing.
 
-    Stays inside *root*: symlinks beneath it are counted as skipped, never read. A directory
-    root named through a link is resolved and walked (the caller chose it); a FILE root that
-    is itself a link is skipped rather than read, so one named file cannot stand in for another.
+    A folder that is itself a link is walked: the owner named it. Links beneath it, and a link
+    to a single file, are counted as skipped and never read.
     """
     given = root.expanduser()
+    if not given.exists():
+        raise FileNotFoundError(given)
+    if given.is_symlink() and not given.is_dir():
+        return Analysis(root=given.absolute(), files_skipped=1, links_refused=1)
     root = given.resolve()
-    if not root.exists():
-        raise FileNotFoundError(root)
     existing_hashes = existing_hashes or set()
-    if given.is_symlink() and root.is_file():
-        return Analysis(root=given.absolute(), files_skipped=1)
     a = Analysis(root=root)
 
-    def _count_skip(_: Path) -> None:
+    def _count_skip(p: Path) -> None:
         a.files_skipped += 1
+        a.links_refused += p.is_symlink()
 
     for p in _iter_files(root, _count_skip):
         if a.files_read >= max_files:
             a.truncated = True
             break
         ext = p.suffix.lower()
-        if ext not in TEXT_EXT or p.stat().st_size > MAX_BYTES:
+        try:
+            raw = read_file(p, MAX_BYTES) if ext in TEXT_EXT else None
+        except (OSError, ValueError):
+            raw = None
+        if raw is None:
             a.files_skipped += 1
             continue
-        raw = p.read_bytes()
         digest = _sha(raw)
         if digest in existing_hashes:
             a.already_devoured += 1
             continue
         try:
-            text = raw.decode("utf-8")
+            # Cleaned before anything is cut from it: what is shown is what gets written.
+            text = visible(raw.decode("utf-8"), keep="\r\n")
         except UnicodeDecodeError:
             a.files_skipped += 1
             continue
         a.files_read += 1
         rel = _relative(root, p)
+        shown = visible(rel)
         if ext in CODE_EXT:
             doc = _docstring(text, ext)
             if doc:
-                a.candidates.append(Candidate(NodeType.CONCEPT, f"{rel}: {doc[:CONCEPT_CAP]}",
-                                              ("devoured", "code", rel.rsplit("/", 1)[-1]), rel, digest, f"{rel}:1"))
+                a.candidates.append(Candidate(NodeType.CONCEPT, f"{shown}: {doc[:CONCEPT_CAP]}",
+                                              ("devoured", "code", visible(p.name)), rel, digest, f"{shown}:1"))
             continue
-        title = _title(text, p.stem)
+        title = _title(text, visible(p.stem))
         para = _first_paragraph(text)
         if para:
             a.candidates.append(Candidate(NodeType.CONCEPT, f"{title} — {para[:CONCEPT_CAP]}",
-                                          ("devoured", "doc", title[:60]), rel, digest, f"{rel}:1"))
+                                          ("devoured", "doc", visible(p.name)), rel, digest, f"{shown}:1"))
         for i, line in enumerate(text.splitlines(), 1):
             if _RULE.match(line):
                 rule = re.sub(r"^\s*(?:[-*+]\s+|\d+[.)]\s+)?", "", line).strip().strip("*")
                 if len(rule) < 12:
                     continue
-                tags = ("devoured", "rule", *act_tags(rule), f"{title[:40]} · rule")
-                a.candidates.append(Candidate(NodeType.CONSTRAINT, rule[:RULE_CAP], tags, rel, digest, f"{rel}:{i}"))
+                # A tag pulls a rule into recall, so none may come from the file name.
+                tags = ("devoured", "rule", *act_tags(rule))
+                a.candidates.append(Candidate(NodeType.CONSTRAINT, rule[:RULE_CAP], tags, rel, digest, f"{shown}:{i}"))
     return a
 
 
 def existing_source_hashes(vault: Path) -> set[str]:
-    out: set[str] = set()
-    for p in vault.rglob("*.md"):
-        if p.parent == vault:
-            continue
-        try:
-            head = p.read_text(encoding="utf-8", errors="ignore")[:1200]
-        except OSError:
-            continue
-        m = re.search(r"^source_hash:\s*['\"]?([0-9a-f]{64})", head, re.MULTILINE)
-        if m:
-            out.add(m.group(1))
-    return out
+    return {node.source_hash for node in iter_nodes(vault) if node.source_hash}
 
 
 def consume(vault: Path, analysis: Analysis, accept: list[int] | None, say: Callable[[str], None] = print) -> list[MemoryNode]:
@@ -235,6 +253,12 @@ def consume(vault: Path, analysis: Analysis, accept: list[int] | None, say: Call
     chosen = analysis.candidates if accept is None else [analysis.candidates[i - 1] for i in accept]
     if not chosen:
         return []
+    for kind in {c.kind for c in chosen} | {NodeType.EPISODE}:  # all of it before the first write
+        if not inside_vault(vault, vault / folder_for(kind) / "new.md"):
+            raise ValueError(f"Unsafe path outside vault: {folder_for(kind)}/ is a link. Nothing written.")
+    refused = index_link_out(default_db_path(vault))
+    if refused:
+        raise ValueError(f"{refused} Nothing written.")
     written: list[MemoryNode] = []
     for c in chosen:
         node = MemoryNode(type=c.kind, content=c.content, tags=list(c.tags), links=[],
@@ -245,7 +269,7 @@ def consume(vault: Path, analysis: Analysis, accept: list[int] | None, say: Call
     when = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     episode = MemoryNode(type=NodeType.EPISODE,
                          content=f"Devoured {analysis.root} {when}: {len(written)} memories from {analysis.files_read} files.",
-                         tags=["devour", "predator"], links=[n.id for n in written])
+                         tags=["devour", "predator"], links=[n.id for n in written[:MEAL_LINKS]])
     episode.write(vault / folder_for(NodeType.EPISODE) / f"{episode.id}.md")
     with Storage(default_db_path(vault)) as storage:
         for n in [*written, episode]:

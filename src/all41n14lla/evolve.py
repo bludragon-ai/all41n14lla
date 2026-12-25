@@ -12,6 +12,7 @@ from pathlib import Path
 
 from all41n14lla.engine.nodes import NodeType
 from all41n14lla.engine.storage import Storage, default_db_path
+from all41n14lla.erase import iter_nodes
 
 TIERS: tuple[tuple[int, str, str], ...] = (
     (0, "Sage", "answers what it is asked; every act is yours"),
@@ -46,7 +47,7 @@ def evolution(vault: Path) -> Evolution:
     vault = vault.expanduser().resolve()
     with Storage(default_db_path(vault)) as storage:
         counts = {t: len(storage.list_nodes(t)) for t in NodeType}
-    devoured = sum(1 for p in vault.rglob("*.md") if p.parent != vault and "source_hash:" in p.read_text(encoding="utf-8", errors="ignore")[:1200])
+    devoured = sum(1 for node in iter_nodes(vault) if node.source_hash)
     tier, allowed, until = tier_for(counts[NodeType.EPISODE])
     return Evolution(
         concepts=counts[NodeType.CONCEPT], patterns=counts[NodeType.PATTERN],

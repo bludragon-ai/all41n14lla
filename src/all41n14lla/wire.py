@@ -40,8 +40,11 @@ cannot rewrite an existing TOML entry — that one is reported for hand-editing.
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import stat
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -128,17 +131,53 @@ def known_clients(home: Path, platform: str = sys.platform) -> list[Client]:
     ]
 
 
-def _backup(config: Path) -> None:
-    """Copy the config aside before the first modifying write."""
-    if config.exists():
-        shutil.copy2(config, config.with_name(config.name + BACKUP_SUFFIX))
+def _backup(config: Path, original: bytes) -> None:
+    for number in range(1, 10001):
+        suffix = BACKUP_SUFFIX if number == 1 else f"{BACKUP_SUFFIX}.{number}"
+        try:
+            fd = os.open(config.with_name(config.name + suffix), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue
+        with os.fdopen(fd, "wb") as backup:
+            backup.write(original)
+        return
+    raise OSError("No free backup name")
+
+
+def _save(client: Client, original: bytes | None, text: str) -> WireResult:
+    # A linked config (a dotfiles repo) stays a link: write the file it points at.
+    path = Path(os.path.realpath(client.config)) if client.config.is_symlink() else client.config
+    temp = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            temp = Path(stream.name)
+            stream.write(text.encode("utf-8"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        if original is not None:
+            _backup(client.config, original)
+            os.chmod(temp, stat.S_IMODE(path.stat().st_mode))
+        current = path.read_bytes() if path.exists() else None
+        if current != original:
+            return WireResult(client.name, client.config, ERROR, "Config changed while wiring. Try again.")
+        os.replace(temp, path)
+        temp = None
+        return WireResult(client.name, client.config, WIRED)
+    except OSError as exc:
+        return WireResult(client.name, client.config, ERROR, f"Could not save config: {exc}")
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def _wire_json(client: Client, block: dict, dry_run: bool, force: bool) -> WireResult:
     data: dict = {}
+    original = None
     if client.config.exists():
         try:
-            text = client.config.read_text(encoding="utf-8")
+            original = client.config.read_bytes()
+            text = original.decode("utf-8")
             data = json.loads(text) if text.strip() else {}
         except (OSError, json.JSONDecodeError) as exc:
             return WireResult(client.name, client.config, ERROR, f"could not parse: {exc}")
@@ -182,12 +221,9 @@ def _wire_json(client: Client, block: dict, dry_run: bool, force: bool) -> WireR
             client.name, client.config, WOULD_WIRE, json.dumps({SERVER_NAME: block})
         )
 
-    _backup(client.config)
     servers[SERVER_NAME] = block
     data["mcpServers"] = servers
-    client.config.parent.mkdir(parents=True, exist_ok=True)
-    client.config.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    return WireResult(client.name, client.config, WIRED)
+    return _save(client, original, json.dumps(data, indent=2) + "\n")
 
 
 def _toml_snippet(block: dict) -> str:
@@ -212,9 +248,11 @@ def _toml_snippet(block: dict) -> str:
 
 def _wire_toml(client: Client, block: dict, dry_run: bool, force: bool) -> WireResult:
     existing_text = ""
+    original = None
     if client.config.exists():
         try:
-            existing_text = client.config.read_text(encoding="utf-8")
+            original = client.config.read_bytes()
+            existing_text = original.decode("utf-8")
             data = tomllib.loads(existing_text)
         except (OSError, tomllib.TOMLDecodeError) as exc:
             return WireResult(client.name, client.config, ERROR, f"could not parse: {exc}")
@@ -250,10 +288,7 @@ def _wire_toml(client: Client, block: dict, dry_run: bool, force: bool) -> WireR
             client.name, client.config, ERROR, f"refusing to write invalid TOML: {exc}"
         )
 
-    _backup(client.config)
-    client.config.parent.mkdir(parents=True, exist_ok=True)
-    client.config.write_text(new_text, encoding="utf-8")
-    return WireResult(client.name, client.config, WIRED)
+    return _save(client, original, new_text)
 
 
 def wire_all(

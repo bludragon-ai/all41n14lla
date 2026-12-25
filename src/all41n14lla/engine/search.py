@@ -6,10 +6,13 @@ lower-is-better by convention).
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from all41n14lla.engine.nodes import MemoryNode, NodeType
-from all41n14lla.engine.storage import Storage
+from all41n14lla.engine.storage import Storage, inside_vault
+
+logger = logging.getLogger(__name__)
 
 
 def _sanitize(query: str) -> str:
@@ -77,8 +80,12 @@ def search(
     results: list[tuple[MemoryNode, float]] = []
     for row in rows:
         path = Path(row["path"])
-        if not path.exists():
+        if not inside_vault(storage.db_path.parent.parent, path) or not path.exists():
             continue
-        node = MemoryNode.from_file(path)
+        try:
+            node = MemoryNode.from_file(path)
+        except (OSError, ValueError) as exc:  # one broken note must not hide the others
+            logger.debug("search skips %s: %s", path, exc)
+            continue
         results.append((node, -float(row["score"])))
     return results

@@ -1,0 +1,7 @@
+# the source package carries everything its own tests read
+include CHANGELOG.md
+include .github/workflows/publish.yml
+graft tests
+graft examples
+graft benchmarks
+global-exclude __pycache__ *.pyc

@@ -65,7 +65,7 @@ The constraint guarantee (implemented in `engine/retrieval.py`) is a separate, u
 
 ## Pathways
 
-On `episode` write, the engine increments `edges.weight` for each co-occurring pair of concept IDs named in the node's `links` field. (Honest limitation: extraction of concept mentions from the body text is **not implemented** — the signal comes only from explicit `links`, so an episode written without links adds nothing to the graph.)
+On `episode` write, the engine increments `edges.weight` for each co-occurring pair of concept IDs named in the node's `links` field, when both have a note. (Honest limitation: extraction of concept mentions from the body text is **not implemented** — the signal comes only from explicit `links`, so an episode written without links adds nothing to the graph.)
 
 This turns linked episodes into a weighting signal over the concept graph. Concepts that repeatedly co-occur in lived episodes accumulate weight together — *if* the episodes name them.
 
@@ -79,7 +79,7 @@ Five tools exposed:
 
 - `remember` — write a new node.
 - `recall` — search.
-- `forget` — delete by ID.
+- `forget` — delete by ID. Refuses the owner's own rules.
 - `inspect` — show a node plus its neighbors in the edge graph.
 - `consolidate` — run pattern promotion and decay.
 
@@ -94,6 +94,6 @@ Each tool's description is written like marketing copy for the calling model. Th
 ## What ships when
 
 - `0.1.0` (shipped, on PyPI): storage, FTS5 retrieval, MCP server (all five tools implemented; `consolidate` returns a stub status), watchdog reconciliation, full CLI.
-- main (unreleased): type-aware retrieval — deterministic constraint floor, per-type rescoring, 30-day episode decay, `doctor` floor diagnostics.
-- `0.2.0`: releases the retrieval engine above.
-- `0.3.0`: pattern promotion over a real co-occurrence signal; tag-scoped recall.
+- `0.2.0` (shipped): type-aware retrieval — deterministic constraint floor, per-type rescoring, 30-day episode decay, `doctor` floor diagnostics.
+- `0.3.0` (shipped): safer saving and forgetting, see the [changelog](../CHANGELOG.md).
+- Later: pattern promotion over a real co-occurrence signal; tag-scoped recall.
